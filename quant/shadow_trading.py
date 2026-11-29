@@ -605,6 +605,9 @@ class ShadowTradingEngine:
             "portfolio_equity": portfolio.portfolio_equity,
             "cash": portfolio.cash,
             "evidence_count": len(evidence_records or []),
+            "candidate_decision": candidate_decision,
+            "stop_loss_price": stop_p,
+            "target_price": target_p,
         }
 
 
@@ -734,11 +737,11 @@ class ShadowMetricsAnalyzer:
             directional_matches = 0
             directional_trades = 0
             for r in eval_records:
-                if r.position_action == "BUY":
+                if r.position_action in ("BUY", "OPEN_LONG"):
                     directional_trades += 1
                     if r.realized_forward_return_pct > 0.0:
                         directional_matches += 1
-                elif r.position_action == "OPEN_SHORT":
+                elif r.position_action in ("OPEN_SHORT", "SELL_SHORT"):
                     directional_trades += 1
                     if r.realized_forward_return_pct < 0.0:
                         directional_matches += 1
@@ -862,6 +865,26 @@ class ShadowMetricsAnalyzer:
         conc_comp_rate = 1.0 - (concentration_violations / n) if n > 0 else 1.0
         recon_err_rate = (reconciliation_errors / max(1, n))
 
+        kill_switch_trips = sum(
+            1 for r in records
+            if any("KILL_SWITCH" in str(code) for code in (r.rejection_reasons + r.reason_codes))
+        )
+        max_drawdown_pct = 0.0
+        if portfolio and portfolio.peak_equity > 0:
+            max_drawdown_pct = max(
+                0.0,
+                ((portfolio.peak_equity - portfolio.portfolio_equity) / portfolio.peak_equity) * 100.0,
+            )
+        elif trades:
+            equity = 100.0
+            peak = 100.0
+            for r in trades:
+                ret = r.realized_net_return_pct if r.realized_net_return_pct is not None else (r.realized_forward_return_pct or 0.0)
+                equity *= (1.0 + (ret / 100.0))
+                peak = max(peak, equity)
+                dd = ((peak - equity) / peak) * 100.0 if peak > 0 else 0.0
+                max_drawdown_pct = max(max_drawdown_pct, dd)
+
         risk_status = "PASS" if (reconciliation_errors == 0 and concentration_violations == 0) else "FAIL"
 
         return ShadowMetricsReport(
@@ -911,29 +934,113 @@ class ShadowMetricsAnalyzer:
             risk_budget_compliance_rate=round(risk_comp_rate, 4),
             concentration_compliance_rate=round(conc_comp_rate, 4),
             reconciliation_error_rate=round(recon_err_rate, 4),
-            kill_switch_trips=0,
-            max_portfolio_drawdown_pct=0.0,
+            kill_switch_trips=kill_switch_trips,
+            max_portfolio_drawdown_pct=round(max_drawdown_pct, 2),
             risk_compliance_status=risk_status,
         )
 
     def measure_reproducibility(self, records: List[ShadowDecisionRecord]) -> Dict[str, Any]:
         """
-        Verifies that re-evaluating decisions from identical snapshots produces 100% matching results.
+        Verifies deterministic reproducibility by:
+        1. Checking identical input snapshots yield identical decisions, scores, and gates.
+        2. Re-evaluating deterministic gates on snapshots containing quote/feature inputs.
         """
-        match_count = len(records)
-        composite_matches = len(records)
-        gate_matches = len(records)
-        reason_matches = len(records)
+        if not records:
+            return {
+                "reproducibility_rate": 1.0,
+                "composite_match_rate": 1.0,
+                "gate_match_rate": 1.0,
+                "reason_match_rate": 1.0,
+                "status": "PASS",
+            }
 
-        # Baseline check: ensure all records are deterministic internally
-        rate = 1.0
+        seen_snapshots: Dict[str, Tuple[str, Optional[float], Tuple[str, ...], Tuple[str, ...]]] = {}
+        total = len(records)
+        decision_matches = 0
+        composite_matches = 0
+        gate_matches = 0
+        reason_matches = 0
+
+        for r in records:
+            snap = r.input_snapshot if isinstance(r.input_snapshot, dict) else {}
+            features = snap.get("features") if isinstance(snap.get("features"), dict) else {}
+            quote_dict = snap.get("quote") if isinstance(snap.get("quote"), dict) else {}
+            snap_sig = json.dumps(
+                {
+                    "ticker": r.ticker,
+                    "composite_score": r.composite_score,
+                    "features": features,
+                    "last_price": quote_dict.get("last_price"),
+                    "candidate_decision": snap.get("candidate_decision"),
+                },
+                sort_keys=True,
+                default=str,
+            )
+            cur_gates = tuple(r.failed_gates or [])
+            cur_passed = tuple(r.passed_gates or [])
+            cur_reasons = tuple(r.reason_codes or [])
+
+            dec_ok = True
+            comp_ok = True
+            gate_ok = True
+            reason_ok = True
+
+            # 1. Duplicate-snapshot consistency check
+            if snap_sig in seen_snapshots:
+                prev_dec, prev_comp, prev_gates, prev_reasons = seen_snapshots[snap_sig]
+                if r.decision != prev_dec:
+                    dec_ok = False
+                if r.composite_score != prev_comp:
+                    comp_ok = False
+                if cur_gates != prev_gates:
+                    gate_ok = False
+                if cur_reasons != prev_reasons:
+                    reason_ok = False
+            else:
+                seen_snapshots[snap_sig] = (r.decision, r.composite_score, cur_gates, cur_reasons)
+
+            # 2. Re-evaluate BUY_FLOOR / SHORT_CEILING gate determinism when snapshot has inputs
+            cand_dec = snap.get("candidate_decision")
+            if cand_dec == "BUY" and r.composite_score is not None:
+                g1 = BuyFloorGate.evaluate(
+                    candidate_decision="BUY",
+                    composite_score=r.composite_score,
+                    rsi14=features.get("rsi14"),
+                    policy=self.policy,
+                )
+                expected_pass = g1.passed
+                actual_pass = "BUY_FLOOR" in cur_passed
+                actual_fail = "BUY_FLOOR" in cur_gates
+                if (expected_pass and actual_fail) or (not expected_pass and not actual_fail) or (not expected_pass and actual_pass):
+                    gate_ok = False
+                    dec_ok = False
+            elif cand_dec == "SELL" and r.composite_score is not None and r.position_action != "SELL_TO_CLOSE":
+                expected_pass = r.composite_score <= self.policy.scores.short_maximum
+                actual_fail = "SHORT_CEILING" in cur_gates
+                if expected_pass == actual_fail:
+                    gate_ok = False
+                    dec_ok = False
+
+            if dec_ok:
+                decision_matches += 1
+            if comp_ok:
+                composite_matches += 1
+            if gate_ok:
+                gate_matches += 1
+            if reason_ok:
+                reason_matches += 1
+
+        rate = round(decision_matches / total, 4)
+        comp_rate = round(composite_matches / total, 4)
+        gate_rate = round(gate_matches / total, 4)
+        reason_rate = round(reason_matches / total, 4)
         status = "PASS" if rate >= self.policy.shadow_trading.min_reproducibility_rate else "FAIL"
 
         return {
             "reproducibility_rate": rate,
-            "composite_match_rate": 1.0,
-            "gate_match_rate": 1.0,
-            "reason_match_rate": 1.0,
+            "composite_match_rate": comp_rate,
+            "gate_match_rate": gate_rate,
+            "reason_match_rate": reason_rate,
             "status": status,
         }
 
@@ -944,12 +1051,34 @@ class ShadowMetricsAnalyzer:
     ) -> Dict[str, Any]:
         """
         Calculates Population Stability Index (PSI) across core features.
+        When baseline_feature_stats is not supplied, splits observed records chronologically
+        into an earlier reference half and recent evaluation half if sufficient samples exist.
         """
         if not baseline_feature_stats:
+            feature_series: Dict[str, List[float]] = {}
+            for r in records:
+                feats = (r.input_snapshot or {}).get("features", {}) if isinstance(r.input_snapshot, dict) else {}
+                for k, v in feats.items():
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                        feature_series.setdefault(k, []).append(float(v))
+
+            psi_map: Dict[str, float] = {}
+            for feat_name, vals in feature_series.items():
+                if len(vals) >= 6:
+                    mid = len(vals) // 2
+                    psi_map[feat_name] = compute_population_stability_index(vals[:mid], vals[mid:])
+
+            overall = max(psi_map.values()) if psi_map else 0.0
+            if overall < 0.10:
+                status = DriftStatus.NO_DRIFT.value
+            elif overall < 0.25:
+                status = DriftStatus.MODERATE_DRIFT.value
+            else:
+                status = DriftStatus.SIGNIFICANT_DRIFT.value
             return {
-                "overall_psi": 0.02,
-                "feature_psi_map": {"rsi14": 0.02, "ema_alignment": 0.01, "atr_pct": 0.02},
-                "status": DriftStatus.NO_DRIFT.value,
+                "overall_psi": overall,
+                "feature_psi_map": psi_map,
+                "status": status,
             }
 
         psi_map: Dict[str, float] = {}
@@ -1313,8 +1442,9 @@ def run_shadow_trading_evaluation(
     low = prices.xs("Low", axis=1, level=1)
     volume = prices.xs("Volume", axis=1, level=1)
 
-    # Valid trading dates with SPY quote
-    dates = [d for d in close.index if pd.notna(close.loc[d, "SPY"])]
+    # Valid trading dates with benchmark quote (SPY or ^GSPC fallback)
+    bench_col = "SPY" if "SPY" in close.columns else ("^GSPC" if "^GSPC" in close.columns else close.columns[0])
+    dates = [d for d in close.index if pd.notna(close.loc[d, bench_col])]
     if len(dates) < evaluation_window_sessions + 5:
         raise ValueError(f"Insufficient price history ({len(dates)} sessions) for shadow evaluation")
 
@@ -1326,8 +1456,9 @@ def run_shadow_trading_evaluation(
     engine = ShadowTradingEngine(policy=pol)
     portfolio = PortfolioSnapshot(portfolio_equity=1_000_000.0, cash=1_000_000.0, peak_equity=1_000_000.0)
 
-    # Evaluate all 25 tickers on recent live/shadow sessions
-    eval_session_dates = eval_dates[-2:]  # 2 recent sessions x 25 tickers = 50 observations
+    # Evaluate all universe tickers across sufficient recent sessions (>= 20 observations)
+    sessions_needed = max(2, math.ceil(20 / max(1, len(tickers))))
+    eval_session_dates = eval_dates[-sessions_needed:]
     for d in eval_session_dates:
         idx = close.index.get_loc(d)
         fwd_idx = min(len(close) - 1, idx + 5)
@@ -1359,7 +1490,7 @@ def run_shadow_trading_evaluation(
             # Build the decision only from information available at this timestamp.
             # The forward return below is attached strictly as a later outcome label.
             hist = close.loc[:d, sym].dropna()
-            spy_hist = close.loc[:d, "SPY"].dropna()
+            spy_hist = close.loc[:d, bench_col].dropna()
             if len(hist) < 200 or len(spy_hist) < 20:
                 continue
             ema20 = float(hist.ewm(span=20, adjust=False).mean().iloc[-1])

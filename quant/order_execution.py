@@ -352,16 +352,50 @@ class OperationalKillSwitch:
     exits (SELL, BUY_TO_COVER).
     """
 
-    def __init__(self):
+    def __init__(self, persist_db: bool = False, db_path: Optional[str] = None):
         self._is_tripped: bool = False
         self._trip_reason: Optional[KillSwitchReason] = None
         self._trip_details: str = ""
         self._tripped_by: str = ""
         self._trip_timestamp: Optional[str] = None
+        self._persist_db: bool = bool(persist_db or db_path is not None)
+        self._db_path: Optional[str] = db_path
+        if self._persist_db:
+            self.sync_from_db(db_path=self._db_path)
+
+    def sync_from_db(self, db_path: Optional[str] = None) -> bool:
+        """Reloads kill switch state from SQLite so separate processes stay in sync."""
+        target_db = db_path if db_path is not None else self._db_path
+        try:
+            import os
+            from db import DB_PATH, get_latest_kill_switch_state
+            effective_db = target_db if target_db is not None else DB_PATH
+            if effective_db != ":memory:" and not os.path.exists(effective_db):
+                return self._is_tripped
+            row = get_latest_kill_switch_state(db_path=effective_db)
+            if not row:
+                return self._is_tripped
+            self._is_tripped = bool(row.get("is_tripped"))
+            raw_reason = row.get("reason")
+            if self._is_tripped and raw_reason:
+                try:
+                    self._trip_reason = KillSwitchReason(raw_reason)
+                except ValueError:
+                    self._trip_reason = KillSwitchReason.UNSPECIFIED
+            else:
+                self._trip_reason = None
+            self._trip_details = str(row.get("details") or "")
+            self._tripped_by = str(row.get("actor") or "")
+            self._trip_timestamp = row.get("timestamp")
+        except Exception:
+            pass
+        return self._is_tripped
 
     @property
     def is_tripped(self) -> bool:
         """Returns True if the kill switch is currently engaged."""
+        if self._persist_db:
+            self.sync_from_db()
         return self._is_tripped
 
     @property
@@ -396,19 +430,21 @@ class OperationalKillSwitch:
         self._tripped_by = str(actor)
         self._trip_timestamp = _now_utc_str()
 
-        # Persist to database audit log if available
-        try:
-            from db import save_kill_switch_state
-            save_kwargs = {"db_path": db_path} if db_path else {}
-            save_kill_switch_state(
-                is_tripped=True,
-                reason=reason.value,
-                details=details,
-                actor=actor,
-                **save_kwargs,
-            )
-        except Exception:
-            pass
+        # Persist to database audit log when DB persistence is enabled or db_path is provided
+        target_db = db_path if db_path is not None else self._db_path
+        if self._persist_db or target_db is not None:
+            try:
+                from db import save_kill_switch_state
+                save_kwargs = {"db_path": target_db} if target_db is not None else {}
+                save_kill_switch_state(
+                    is_tripped=True,
+                    reason=reason.value,
+                    details=str(details),
+                    actor=actor,
+                    **save_kwargs,
+                )
+            except Exception:
+                pass
 
     def reset(
         self,
@@ -420,23 +456,26 @@ class OperationalKillSwitch:
         Resets the kill switch to healthy operational state.
         """
         self._is_tripped = False
+        self._trip_reason = None
         details = f"Reset by {actor}: {reason}"
         self._trip_details = details
         self._tripped_by = str(actor)
         self._trip_timestamp = _now_utc_str()
 
-        try:
-            from db import save_kill_switch_state
-            save_kwargs = {"db_path": db_path} if db_path else {}
-            save_kill_switch_state(
-                is_tripped=False,
-                reason="OPERATOR_RESET",
-                details=details,
-                actor=actor,
-                **save_kwargs,
-            )
-        except Exception:
-            pass
+        target_db = db_path if db_path is not None else self._db_path
+        if self._persist_db or target_db is not None:
+            try:
+                from db import save_kill_switch_state
+                save_kwargs = {"db_path": target_db} if target_db is not None else {}
+                save_kill_switch_state(
+                    is_tripped=False,
+                    reason="OPERATOR_RESET",
+                    details=details,
+                    actor=actor,
+                    **save_kwargs,
+                )
+            except Exception:
+                pass
 
     def can_submit_order(self, side: Union[OrderSide, str]) -> Tuple[bool, Optional[str]]:
         """
@@ -448,7 +487,7 @@ class OperationalKillSwitch:
           * Defensive exits (SELL, BUY_TO_COVER) ARE PERMITTED so the desk can reduce risk!
           * New risk entries (BUY, SELL_SHORT) ARE BLOCKED -> (False, reason).
         """
-        if not self._is_tripped:
+        if not self.is_tripped:
             return True, None
 
         side_enum = side if isinstance(side, OrderSide) else OrderSide(str(side).upper())
@@ -460,6 +499,8 @@ class OperationalKillSwitch:
 
     def get_status(self) -> Dict[str, Any]:
         """Returns the current state dictionary of the kill switch."""
+        if self._persist_db:
+            self.sync_from_db()
         return {
             "is_tripped": self._is_tripped,
             "trip_reason": self._trip_reason.value if self._trip_reason else None,
@@ -469,8 +510,8 @@ class OperationalKillSwitch:
         }
 
 
-# Global operational kill switch instance
-GLOBAL_KILL_SWITCH = OperationalKillSwitch()
+# Global operational kill switch instance (cross-process synced via SQLite)
+GLOBAL_KILL_SWITCH = OperationalKillSwitch(persist_db=True)
 
 
 # =============================================================================

@@ -12,6 +12,12 @@ Environment=CI=1
 ExecStart={{NPX_BIN}} expo start --lan --port 8081
 Restart=always
 RestartSec=10
+TimeoutStopSec=30
+MemoryMax=1024M
+CPUQuota=100%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
 StandardOutput=journal
 StandardError=journal
 

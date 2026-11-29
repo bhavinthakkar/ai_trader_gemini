@@ -294,9 +294,8 @@ def normalize_master_trader_json(
         decision_composite = round((1.0 - ml_weight) * float(det_quant) + ml_weight * ml_score, 2)
     else:
         decision_composite = _to_float(det_quant, None)
-    quant_score = decision_composite if decision_composite is not None else _to_float(data.get("quant_score"), None)
-    if quant_score is None:
-        quant_score = 50.0  # neutral fallback for display only; BUY gate uses the deterministic composite
+    # Never substitute a neutral 50.0 or unverified LLM score when deterministic scoring is absent.
+    quant_score = decision_composite
     model_quant_score = _to_float(data.get("quant_score"), None)
 
     raw_pillars = data.get("pillar_scores") or {}
@@ -381,8 +380,6 @@ def normalize_master_trader_json(
     # and data completeness -- NOT the model's stated number. Deterministic pillars are
     # authoritative for confidence. A HOLD never carries high conviction, so cap it.
     conf_composite = decision_composite
-    if conf_composite is None:
-        conf_composite = quant_score or 50.0
     confidence = gated_confidence(conf_composite, pillar_scores, data_completeness)
     if decision == "HOLD":
         confidence = round(min(confidence, 0.60), 2)
@@ -614,6 +611,7 @@ def normalize_master_trader_json(
         deterministic_scores,
         gloomberb_payload.get("news", []) or [],
         build_relevance_needles(symbol),
+        policy=active_policy,
     )
     catalyst_qualified = bool(catalyst_setup.get("qualified"))
     catalyst_direction = catalyst_setup.get("direction")
@@ -680,13 +678,17 @@ def normalize_master_trader_json(
             )
 
     # Bounded lift: a catalyst may corroborate, never manufacture high conviction.
-    if catalyst_path and confidence < CATALYST_CONFIDENCE_CEILING:
+    if catalyst_path and confidence < active_policy.dip_buy.catalyst_confidence_ceiling:
         confidence = round(
-            min(confidence + CATALYST_CONFIDENCE_BOOST, CATALYST_CONFIDENCE_CEILING), 2
+            min(
+                confidence + active_policy.dip_buy.catalyst_confidence_boost,
+                active_policy.dip_buy.catalyst_confidence_ceiling,
+            ),
+            2,
         )
         _append_risk(
             f"Confidence lifted to {confidence} by verified catalyst certificate '{catalyst_direction}' "
-            f"(capped at {CATALYST_CONFIDENCE_CEILING})."
+            f"(capped at {active_policy.dip_buy.catalyst_confidence_ceiling})."
         )
 
     # Determine SELL intention: short-term bearish directional trade (SHORT) vs exiting/trimming long holding (LONG_EXIT)
@@ -727,136 +729,24 @@ def normalize_master_trader_json(
                 f"Upcoming ex-dividend date in {days_to_ex_div} day(s); short sellers incur dividend liability and borrow recall risk."
             )
 
-    # Deterministic BUY / DEEP BUY gates: momentum/valuation anchors cannot override setup geometry or risk.
+    # Advisory risk & confidence adjustments (authoritative gate enforcement runs via build_structured_decision below)
     if decision in ("BUY", "DEEP BUY"):
-        det_composite = decision_composite
-        if det_composite is None:
-            det_composite = deterministic_scores.get("raw_composite")
-        # A certified catalyst dip buys a discount the composite cannot score, because the composite
-        # reads the selloff itself as weak trend/alpha. That path carries its own, distinct floor
-        # resolved deterministically via the policy precedence hierarchy.
-        is_dip_req = (decision == "DEEP BUY") or catalyst_path
-        buy_composite_floor, rule_name = active_policy.resolve_buy_score_floor(is_dip_req)
-        try:
-            composite_ok = det_composite is not None and float(det_composite) >= buy_composite_floor
-        except (TypeError, ValueError):
-            composite_ok = False
-
-        price_v = _to_float(m_data.get("current_price"), 0.0)
-        atr_v = _to_float(m_data.get("atr"), 0.0)
-        stop_v = _to_float(m_data.get("suggested_stop_loss"), 0.0)
-        target_v = _to_float(m_data.get("suggested_target_price"), 0.0)
-        market_data_ok = (
-            price_v > 0.0 and atr_v > 0.0 and stop_v > 0.0 and target_v > 0.0
-            and (m_data.get("rsi14") is not None or m_data.get("rvol_20d") is not None)
-        )
-
-        # Adequate data coverage: reported completeness >= policy bar AND a deterministic composite was
-        # actually computed (the model cannot certify a BUY on zero deterministic pillars).
-        coverage_ok = (
-            data_completeness >= active_policy.trade_quality.min_data_completeness
-            and deterministic_scores.get("composite_quantitative_score") is not None
-        )
-
-        # Reward:risk must exist and clear the minimum bar (rr is None only if stop/target degenerate).
-        rr_threshold = active_policy.trade_quality.reward_risk_minimum
-        rr_ok = rr is not None and rr >= rr_threshold
-
-        gate_reasons = []
-        if not composite_ok:
-            if det_composite is None:
-                gate_reasons.append("deterministic composite could not be computed from market data")
-            else:
-                gate_reasons.append(f"deterministic composite {float(det_composite):.1f}/100 < {buy_composite_floor:.0f}")
-        if not market_data_ok:
-            gate_reasons.append("invalid or stale market data (price, ATR, stop, target must all be positive)")
-        if not coverage_ok:
-            if not deterministic_scores.get("composite_quantitative_score"):
-                gate_reasons.append("data coverage inadequate: no deterministic composite could be computed from market data")
-            else:
-                gate_reasons.append(f"data coverage {data_completeness * 100:.0f}% < {active_policy.trade_quality.min_data_completeness * 100:.0f}% bar")
-        if not rr_ok:
-            if rr is None:
-                gate_reasons.append("reward:risk ratio unavailable from setup geometry")
-            else:
-                gate_reasons.append(f"reward:risk ratio {rr:.2f} < {rr_threshold:.2f}")
-
-        if is_value_trap:
-            gate_reasons.append(f"value-trap risk ({'; '.join(value_trap_reasons or ['low valuation multiple masks balance-sheet solvency or cash-burn risk'])})")
-
-        if evidence_veto_reasons:
-            gate_reasons.append(f"deterministic evidence veto ({'; '.join(evidence_veto_reasons)})")
-
-        if gate_reasons:
-            decision = "HOLD"
-            gates_applied = True
-            if evidence_veto_reasons:
-                no_trade_reason = "EVIDENCE_VETO"
-            elif is_value_trap:
-                no_trade_reason = "VALUE_TRAP"
-            elif any("reward:risk" in r for r in gate_reasons):
-                no_trade_reason = "RR_TOO_LOW"
-            else:
-                no_trade_reason = "INSUFFICIENT_EVIDENCE"
+        if (
+            days_to_earnings is not None
+            and days_to_earnings <= active_policy.events.earnings_blackout_sessions
+            and getattr(active_policy.events, "allow_pre_earnings_trading", False)
+        ):
             _append_risk(
-                "BUY downgraded to HOLD (deterministic BUY eligibility): " + "; ".join(gate_reasons) + "."
+                f"Pre-earnings event trading mode active ({days_to_earnings} session(s) to earnings report). "
+                f"50% position sizing haircut applied to mitigate discrete overnight gap risk."
             )
-        elif days_to_earnings is not None and days_to_earnings <= active_policy.events.earnings_blackout_sessions:
-            if getattr(active_policy.events, "allow_pre_earnings_trading", False):
-                _append_risk(
-                    f"Pre-earnings event trading mode active ({days_to_earnings} session(s) to earnings report). "
-                    f"50% position sizing haircut applied to mitigate discrete overnight gap risk."
-                )
-            else:
-                decision = "HOLD"
-                gates_applied = True
-                no_trade_reason = "EARNINGS_BLACKOUT"
-                note = (
-                    f"{decision} downgraded to HOLD: earnings report in {days_to_earnings} day(s) is a "
-                    f"binary gap-risk event; do not initiate a fresh position into it."
-                )
-                _append_risk(note)
-        elif event_risk_info.get("is_blackout") and event_risk_info.get("reason_code") == "EVENT_RISK":
-            decision = "HOLD"
-            gates_applied = True
-            no_trade_reason = "EVENT_RISK"
-            note = (
-                f"{decision} downgraded to HOLD: {event_risk_info.get('description')}; "
-                f"do not initiate a fresh position into a scheduled company event."
-            )
-            _append_risk(note)
-        elif vol_factor < active_policy.volatility.min_vol_factor or (active_policy.volatility.reject_extreme_regime and vol_regime_info.get("is_extreme")):
-            decision = "HOLD"
-            gates_applied = True
-            no_trade_reason = "VOLATILITY_REGIME" if vol_regime_info.get("is_extreme") and vol_factor >= active_policy.volatility.min_vol_factor else "INSUFFICIENT_EVIDENCE"
-            reasons_str = "; ".join(vol_regime_info.get("reasons", [])) if vol_regime_info.get("reasons") else f"ATR {atr_pct}% of price, vol factor {vol_factor:.2f}"
-            note = (
-                f"{decision} downgraded to HOLD: extreme volatility ({reasons_str}); "
-                f"composite is dampened to {quant_score}/100."
-            )
-            _append_risk(note)
-        elif stop_inside_expected_move:
-            # Downgraded from hard veto to position sizing risk note & sizing dampener
+        if stop_inside_expected_move:
             _append_risk(
                 f"Elevated volatility noise: option-implied expected move (${expected_move:.2f} / {expected_move_pct:.1f}%) "
                 f"exceeds stop distance (${stop_distance:.2f} / {stop_distance_pct:.1f}%). "
                 f"Position size scaled down by 30% to account for normal volatility noise."
             )
-        elif not liquidity_ok:
-            decision = "HOLD"
-            gates_applied = True
-            no_trade_reason = "LOW_LIQUIDITY"
-            note = (
-                f"{decision} downgraded to HOLD: insufficient liquidity "
-                f"(RVOL {rvol_20d_val if rvol_20d_val is not None else 'N/A'}x, "
-                f"20d avg dollar volume "
-                f"${avg_dollar_vol_20d_val if avg_dollar_vol_20d_val is not None else 'N/A'}); "
-                f"entries/exits unreliable below "
-                f"{LIQUIDITY_MIN_RVOL_20D}x RVOL / ${LIQUIDITY_MIN_AVG_DOLLAR_VOL_20D / 1_000_000:.0f}M."
-            )
-            _append_risk(note)
-        elif analyst_rr is not None and analyst_rr < 1.0:
-            # Downgraded from hard veto to confidence penalty & risk note
+        if analyst_rr is not None and analyst_rr < 1.0:
             confidence = round(max(0.50, confidence - 0.10), 2)
             _append_risk(
                 f"Analyst consensus caution: Wall Street mean target "
@@ -864,214 +754,12 @@ def normalize_master_trader_json(
                 f"${_to_float(m_data.get('current_price'), 0.0):.2f} (analyst RR {analyst_rr:.2f}); "
                 f"confidence dampened by -0.10 to {confidence}."
             )
-        elif evidence_veto_reasons:
-            decision = "HOLD"
-            gates_applied = True
-            no_trade_reason = "EVIDENCE_VETO"
-            note = (
-                f"{decision} downgraded to HOLD by deterministic evidence veto: {'; '.join(evidence_veto_reasons)}."
-            )
-            _append_risk(note)
-
     elif decision == "BOOK PROFIT":
-        # First-class profit-taking action (Step 5.4)
         sell_type = "LONG_EXIT"
-        target_hit = target_v > 0.0 and price_v >= target_v
-        overbought = (m_data.get("rsi14") is not None and float(m_data.get("rsi14")) >= 70.0)
         _append_risk(
             f"BOOK PROFIT certified: Locking in gains into extended strength/resistance "
             f"(Price ${price_v:.2f}, Target ${target_v:.2f}, RSI {m_data.get('rsi14')})."
         )
-
-    elif decision == "SELL":
-        det_composite = decision_composite
-        if det_composite is None:
-            det_composite = deterministic_scores.get("raw_composite")
-
-        if sell_type == "LONG_EXIT":
-            # EXIT / TRIM OF AN EXISTING LONG HOLDING
-            # Allowed when stop is breached, target is reached, thesis is broken, extension certified, or de-risking.
-            stop_hit = stop_v > 0.0 and price_v <= stop_v
-            target_hit = target_v > 0.0 and price_v >= target_v
-            thesis_broken = (
-                (det_composite is not None and float(det_composite) < 50.0)
-                or (pillar_scores.get("trend") is not None and float(pillar_scores.get("trend")) < 40.0)
-            )
-            extension_exit = catalyst_path and catalyst_direction == EXTENSION_SELL
-            event_derisking = (days_to_earnings is not None and days_to_earnings <= 3) or (
-                event_risk_info.get("is_blackout") and event_risk_info.get("reason_code") == "EVENT_RISK"
-            )
-
-            if not (stop_hit or target_hit or thesis_broken or extension_exit or event_derisking):
-                # Holding thesis is fully intact -- prevent premature liquidation of a winning holding
-                has_critical_evidence = bool(evidence_veto_reasons)
-                if active_policy.is_holding_thesis_intact(is_explicit_holding, det_composite, has_critical_risk=has_critical_evidence):
-                    decision = "HOLD"
-                    gates_applied = True
-                    no_trade_reason = "HOLDING_THESIS_INTACT"
-                    _append_risk(
-                        f"SELL (LONG_EXIT) downgraded to HOLD: holding thesis is intact "
-                        f"(deterministic composite {float(det_composite):.1f} >= {active_policy.scores.holding_thesis_minimum:.1f}, "
-                        f"price ${price_v:.2f} above stop ${stop_v:.2f}, target ${target_v:.2f} not reached). "
-                        f"Maintain position."
-                    )
-        else:
-            # SHORT-TERM BEARISH DIRECTIONAL TRADE (SHORT SALE)
-            # Symmetric deterministic eligibility gates to BUY:
-            short_composite_ceiling = (
-                EXTENSION_MAX_COMPOSITE
-                if (catalyst_path and catalyst_direction == EXTENSION_SELL)
-                else min(active_policy.scores.short_maximum, SHORT_MAX_COMPOSITE)
-            )
-            try:
-                composite_ok = det_composite is not None and float(det_composite) <= short_composite_ceiling
-            except (TypeError, ValueError):
-                composite_ok = False
-
-            market_data_ok = (
-                price_v > 0.0 and atr_v > 0.0
-                and structural_short_stop is not None and structural_short_stop > price_v
-                and structural_short_target is not None and structural_short_target < price_v
-                and (m_data.get("rsi14") is not None or m_data.get("rvol_20d") is not None)
-            )
-
-            coverage_ok = (
-                data_completeness >= active_policy.trade_quality.min_data_completeness
-                and deterministic_scores.get("composite_quantitative_score") is not None
-            )
-
-            short_rr_threshold = active_policy.trade_quality.reward_risk_minimum
-            short_rr_ok = short_rr is not None and short_rr >= short_rr_threshold
-
-            gate_reasons = []
-            if not composite_ok:
-                if det_composite is None:
-                    gate_reasons.append("deterministic composite could not be computed from market data")
-                else:
-                    gate_reasons.append(
-                        f"deterministic composite {float(det_composite):.1f}/100 > {short_composite_ceiling:.0f} ceiling "
-                        f"(requires structural breakdown <= {short_composite_ceiling:.0f} or certified extension <= {EXTENSION_MAX_COMPOSITE:.0f})"
-                    )
-            if not market_data_ok:
-                gate_reasons.append("invalid or stale market data for short setup (valid price, ATR, short stop > entry, target < entry required)")
-            if not coverage_ok:
-                if not deterministic_scores.get("composite_quantitative_score"):
-                    gate_reasons.append("data coverage inadequate: no deterministic composite could be computed from market data")
-                else:
-                    gate_reasons.append(f"data coverage {data_completeness * 100:.0f}% < {active_policy.trade_quality.min_data_completeness * 100:.0f}% bar")
-            if not short_rr_ok:
-                if short_rr is None:
-                    gate_reasons.append("short reward:risk ratio unavailable from setup geometry")
-                else:
-                    gate_reasons.append(f"short reward:risk ratio {short_rr:.2f} < {short_rr_threshold:.2f}")
-
-            if gate_reasons:
-                decision = "HOLD"
-                gates_applied = True
-                no_trade_reason = (
-                    "RR_TOO_LOW" if any("reward:risk" in r for r in gate_reasons) else "INSUFFICIENT_EVIDENCE"
-                )
-                _append_risk(
-                    "SELL (SHORT) downgraded to HOLD (deterministic SHORT eligibility): " + "; ".join(gate_reasons) + "."
-                )
-            elif days_to_earnings is not None and days_to_earnings <= 3:
-                decision = "HOLD"
-                gates_applied = True
-                no_trade_reason = "EARNINGS_BLACKOUT"
-                note = (
-                    f"SELL (SHORT) downgraded to HOLD: earnings report in {days_to_earnings} day(s) is a "
-                    f"binary upside gap-risk event; do not initiate a fresh short position into it."
-                )
-                _append_risk(note)
-            elif days_to_ex_div is not None and days_to_ex_div <= 2:
-                decision = "HOLD"
-                gates_applied = True
-                no_trade_reason = "EVENT_RISK"
-                note = (
-                    f"SELL (SHORT) downgraded to HOLD: ex-dividend date in {days_to_ex_div} day(s); "
-                    f"short sellers incur mandatory dividend payment liabilities and lender recall risk."
-                )
-                _append_risk(note)
-            elif event_risk_info.get("is_blackout") and event_risk_info.get("reason_code") == "EVENT_RISK":
-                decision = "HOLD"
-                gates_applied = True
-                no_trade_reason = "EVENT_RISK"
-                note = (
-                    f"SELL (SHORT) downgraded to HOLD: {event_risk_info.get('description')}; "
-                    f"do not initiate a fresh short position into a scheduled company event."
-                )
-                _append_risk(note)
-            elif vol_factor < 0.80 or vol_regime_info.get("is_extreme"):
-                decision = "HOLD"
-                gates_applied = True
-                no_trade_reason = "VOLATILITY_REGIME" if vol_regime_info.get("is_extreme") and vol_factor >= 0.80 else "INSUFFICIENT_EVIDENCE"
-                reasons_str = "; ".join(vol_regime_info.get("reasons", [])) if vol_regime_info.get("reasons") else f"ATR {atr_pct}% of price, vol factor {vol_factor:.2f}"
-                note = (
-                    f"SELL (SHORT) downgraded to HOLD: extreme volatility ({reasons_str}); "
-                    f"short squeeze and margin tail risks are heightened."
-                )
-                _append_risk(note)
-            elif short_stop_inside_expected_move:
-                decision = "HOLD"
-                gates_applied = True
-                no_trade_reason = "EXPECTED_MOVE_EXCEEDS_STOP"
-                note = (
-                    f"SELL (SHORT) downgraded to HOLD: option-implied expected move (${expected_move:.2f} / {expected_move_pct:.1f}%) "
-                    f"exceeds short overhead stop distance (${short_stop_distance:.2f} / {short_stop_distance_pct:.1f}%); "
-                    f"overhead stop is placed inside normal volatility noise, creating high stop-out probability."
-                )
-                _append_risk(note)
-            elif not liquidity_ok:
-                decision = "HOLD"
-                gates_applied = True
-                no_trade_reason = "LOW_LIQUIDITY"
-                note = (
-                    f"SELL (SHORT) downgraded to HOLD: insufficient liquidity "
-                    f"(RVOL {rvol_20d_val if rvol_20d_val is not None else 'N/A'}x, "
-                    f"20d avg dollar volume "
-                    f"${avg_dollar_vol_20d_val if avg_dollar_vol_20d_val is not None else 'N/A'}); "
-                    f"short locates and exits are unreliable below "
-                    f"{LIQUIDITY_MIN_RVOL_20D}x RVOL / ${LIQUIDITY_MIN_AVG_DOLLAR_VOL_20D / 1_000_000:.0f}M."
-                )
-                _append_risk(note)
-
-    # Decision-probability consistency (Point 4): unless a hard gate overrode the model, the decision
-    # must equal the argmax of its own buy/hold/sell probabilities. A unique max is required; ties keep
-    # the model's stated decision.
-    if not gates_applied:
-        prob_map = {"BUY": buy_score, "HOLD": hold_score, "SELL": sell_score}
-        top_score = max(prob_map.values())
-        top_choices = [k for k, v in prob_map.items() if v == top_score]
-        if len(top_choices) == 1 and top_choices[0] != decision:
-            _append_risk(
-                f"Decision realigned: probabilities imply {top_choices[0]} (buy {buy_score}/hold "
-                f"{hold_score}/sell {sell_score}) but model stated {decision}."
-            )
-            decision = top_choices[0]
-            decision_origin = "PROBABILITY_REALIGNED"
-
-    if gates_applied:
-        decision_origin = "GATE"
-
-    # A gate/realignment that lands on HOLD must not carry the conviction of a directional call.
-    if decision == "HOLD":
-        confidence = round(min(confidence, 0.60), 2)
-
-    # Map resolved decision to 5 internal action types (Step 5.4)
-    if decision in ("BUY", "DEEP BUY"):
-        if sell_type == "COVER_SHORT":
-            internal_action = InternalActionType.COVER_SHORT.value
-        else:
-            internal_action = InternalActionType.BUY.value
-    elif decision == "BOOK PROFIT":
-        internal_action = InternalActionType.SELL_TO_CLOSE.value
-    elif decision == "SELL":
-        if sell_type == "LONG_EXIT":
-            internal_action = InternalActionType.SELL_TO_CLOSE.value
-        else:
-            internal_action = InternalActionType.OPEN_SHORT.value
-    else:
-        internal_action = InternalActionType.HOLD.value
 
     # Market snapshot metrics for database and outcome tracking
     entry_price = m_data.get("current_price")
@@ -1212,20 +900,96 @@ def normalize_master_trader_json(
 
     if structured_dec.failed_gates:
         decision_origin = "GATE"
-        if not no_trade_reason and structured_dec.reason_codes:
-            rc = structured_dec.reason_codes[0]
-            if rc in ("VOLATILITY_REGIME", StandardReasonCode.VOLATILITY_REGIME):
-                no_trade_reason = "VOLATILITY_REGIME"
-            elif rc in ("EVENT_RISK_BLACKOUT", StandardReasonCode.EVENT_RISK_BLACKOUT):
-                no_trade_reason = "EVENT_RISK"
-            elif rc in ("EARNINGS_BLACKOUT_ACTIVE", StandardReasonCode.EARNINGS_BLACKOUT_ACTIVE):
+        rcs = [str(x) for x in (structured_dec.reason_codes or [])]
+        rc = rcs[0] if rcs else ""
+        short_ce = EXTENSION_MAX_COMPOSITE if (catalyst_path and catalyst_direction == EXTENSION_SELL) else active_policy.scores.short_maximum
+        if not no_trade_reason:
+            if evidence_veto_reasons or StandardReasonCode.CRITICAL_EVIDENCE_VETO in rcs or "EVIDENCE_VETO" in rcs:
+                no_trade_reason = "EVIDENCE_VETO"
+            elif rc in (StandardReasonCode.VALUE_TRAP_DETECTED, "VALUE_TRAP", "VALUE_TRAP_CONFIRMED") or is_value_trap:
+                no_trade_reason = "VALUE_TRAP"
+            elif rc in (StandardReasonCode.EARNINGS_BLACKOUT_ACTIVE, "EARNINGS_BLACKOUT") or (
+                days_to_earnings is not None
+                and days_to_earnings <= active_policy.events.earnings_blackout_sessions
+                and (
+                    candidate_action == "SELL"
+                    or not getattr(active_policy.events, "allow_pre_earnings_trading", False)
+                )
+            ):
                 no_trade_reason = "EARNINGS_BLACKOUT"
-            elif rc in ("CONFIDENCE_BELOW_HURDLE", StandardReasonCode.CONFIDENCE_BELOW_HURDLE):
+            elif rc in (StandardReasonCode.VOLATILITY_REGIME_EXTREME, "VOLATILITY_REGIME"):
+                no_trade_reason = "VOLATILITY_REGIME"
+            elif rc in (StandardReasonCode.EVENT_RISK_BLACKOUT, StandardReasonCode.EX_DIVIDEND_BLACKOUT, "EVENT_RISK"):
+                no_trade_reason = "EVENT_RISK"
+            elif rc in (StandardReasonCode.STOP_INSIDE_VOLATILITY_NOISE, "EXPECTED_MOVE_EXCEEDS_STOP"):
+                no_trade_reason = "EXPECTED_MOVE_EXCEEDS_STOP"
+            elif rc in (StandardReasonCode.LIQUIDITY_INSUFFICIENT, "LOW_LIQUIDITY"):
+                no_trade_reason = "LOW_LIQUIDITY"
+            elif rc in (StandardReasonCode.REWARD_TO_RISK_INSUFFICIENT, "RR_TOO_LOW"):
+                no_trade_reason = "RR_TOO_LOW"
+            elif rc == StandardReasonCode.HOLDING_THESIS_INTACT:
+                no_trade_reason = "HOLDING_THESIS_INTACT"
+            elif data_completeness < active_policy.trade_quality.min_data_completeness:
+                no_trade_reason = "INSUFFICIENT_EVIDENCE"
+            elif rc == StandardReasonCode.CONFIDENCE_BELOW_HURDLE:
                 no_trade_reason = "CONFIDENCE_HURDLE"
             else:
-                no_trade_reason = rc
+                no_trade_reason = "INSUFFICIENT_EVIDENCE"
+        if final_decision == "HOLD":
+            if no_trade_reason == "EVIDENCE_VETO" and evidence_veto_reasons:
+                _append_risk(
+                    f"Downgraded to HOLD by deterministic evidence veto: {'; '.join(evidence_veto_reasons)}."
+                )
+            elif no_trade_reason == "LOW_LIQUIDITY":
+                _append_risk(
+                    f"Downgraded to HOLD: insufficient liquidity "
+                    f"(RVOL {rvol_20d_val if rvol_20d_val is not None else 'N/A'}x, "
+                    f"20d avg dollar volume ${avg_dollar_vol_20d_val if avg_dollar_vol_20d_val is not None else 'N/A'})."
+                )
+            elif no_trade_reason == "VOLATILITY_REGIME":
+                _append_risk(
+                    f"Downgraded to HOLD: extreme volatility "
+                    f"({'; '.join(vol_regime_info.get('reasons', [])) or f'ATR {atr_pct}%'})."
+                )
+            elif no_trade_reason == "EARNINGS_BLACKOUT" and days_to_earnings is not None:
+                _append_risk(
+                    f"Downgraded to HOLD: earnings report in {days_to_earnings} day(s) creates binary gap risk."
+                )
+            elif data_completeness < active_policy.trade_quality.min_data_completeness:
+                _append_risk(
+                    f"Downgraded to HOLD: data coverage {data_completeness * 100:.0f}% < {active_policy.trade_quality.min_data_completeness * 100:.0f}% bar."
+                )
+            elif StandardReasonCode.SCORE_BELOW_BUY_THRESHOLD in rcs and decision_composite is not None:
+                is_dip_req = (candidate_action == "DEEP BUY") or bool(eff_catalyst_path)
+                buy_floor, _ = active_policy.resolve_buy_score_floor(is_dip_req)
+                _append_risk(
+                    f"BUY downgraded to HOLD: deterministic composite {float(decision_composite):.1f}/100 < {buy_floor:.0f}."
+                )
+            elif StandardReasonCode.SHORT_CEILING_EXCEEDED in rcs and decision_composite is not None:
+                _append_risk(
+                    f"SELL (SHORT) downgraded to HOLD: deterministic composite {float(decision_composite):.1f}/100 > {short_ce:.0f} ceiling."
+                )
+            elif StandardReasonCode.REWARD_TO_RISK_INSUFFICIENT in rcs and candidate_action == "SELL" and not is_explicit_holding:
+                rr_min = active_policy.trade_quality.reward_risk_minimum
+                _append_risk(
+                    f"SELL (SHORT) downgraded to HOLD: short reward:risk ratio "
+                    f"{f'{short_rr:.2f}' if short_rr is not None else 'N/A'} < {rr_min:.2f}."
+                )
+            else:
+                _append_risk(
+                    f"Signal held at HOLD by compliance gates ({', '.join(structured_dec.failed_gates)}): "
+                    f"{', '.join(rcs or [no_trade_reason])}."
+                )
     elif candidate_type.startswith("MODEL_DISCRETIONARY"):
         decision_origin = "MODEL"
+    elif final_decision == "HOLD" and StandardReasonCode.HOLDING_THESIS_INTACT in [str(x) for x in (structured_dec.reason_codes or [])]:
+        decision_origin = "GATE"
+        if not no_trade_reason:
+            no_trade_reason = "HOLDING_THESIS_INTACT"
+        _append_risk(
+            f"SELL (LONG_EXIT) downgraded to HOLD: holding thesis is intact "
+            f"(price ${price_v:.2f} above stop ${stop_v:.2f}, target ${target_v:.2f} not reached)."
+        )
     elif final_decision == "HOLD" and candidate_type == "NO_SETUP":
         decision_origin = "NO_SETUP"
         if not no_trade_reason:

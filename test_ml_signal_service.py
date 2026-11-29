@@ -1,4 +1,9 @@
+import csv
+import datetime
+import os
+import tempfile
 import unittest
+from unittest import mock
 from ml_signal_service import (
     classify_ml_signal,
     get_ml_context,
@@ -8,7 +13,61 @@ from ml_signal_service import (
 from db import _enrich_signal_dict
 
 
+def _write_temp_scores_csv(path: str, score_date: str) -> None:
+    fieldnames = [
+        "ticker",
+        "date",
+        "score_date",
+        "sector",
+        "model_as_of",
+        "ml_rank",
+        "ml_rank_percentile",
+        "predicted_20d_excess_return",
+        "ml_model_name",
+        "target_horizon_sessions",
+        "in_top_5_portfolio",
+        "in_top_10_portfolio",
+    ]
+    rows = [
+        {"ticker": "MRVL", "rank": 1, "pct": 1.0, "ret": 0.085, "top5": "True"},
+        {"ticker": "NVDA", "rank": 2, "pct": 0.85, "ret": 0.062, "top5": "True"},
+        {"ticker": "AVGO", "rank": 3, "pct": 0.70, "ret": 0.041, "top5": "True"},
+        {"ticker": "AMD", "rank": 4, "pct": 0.50, "ret": 0.015, "top5": "True"},
+        {"ticker": "AAPL", "rank": 5, "pct": 0.30, "ret": -0.010, "top5": "True"},
+        {"ticker": "MSFT", "rank": 6, "pct": 0.15, "ret": -0.025, "top5": "False"},
+    ]
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({
+                "ticker": r["ticker"],
+                "date": score_date,
+                "score_date": score_date,
+                "sector": "Information Technology",
+                "model_as_of": score_date,
+                "ml_rank": r["rank"],
+                "ml_rank_percentile": r["pct"],
+                "predicted_20d_excess_return": r["ret"],
+                "ml_model_name": "xgb_focused_test",
+                "target_horizon_sessions": 20,
+                "in_top_5_portfolio": r["top5"],
+                "in_top_10_portfolio": "True",
+            })
+
+
 class TestMLSignalService(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.NamedTemporaryFile(suffix=".csv", delete=False)
+        self._tmp.close()
+        _write_temp_scores_csv(self._tmp.name, datetime.date.today().isoformat())
+        self._env_patch = mock.patch.dict(os.environ, {"STOCK_ML_SCORES_PATH": self._tmp.name})
+        self._env_patch.start()
+
+    def tearDown(self):
+        self._env_patch.stop()
+        if os.path.exists(self._tmp.name):
+            os.remove(self._tmp.name)
     def test_classify_ml_signal_tiers(self):
         # Top quintile (>= 80)
         c85 = classify_ml_signal(85.0)
@@ -103,6 +162,16 @@ class TestMLSignalService(unittest.TestCase):
         self.assertIsNotNone(enriched.get("ml_signal_label"))
         self.assertIsNotNone(enriched.get("ml_predicted_return"))
         self.assertEqual(enriched.get("ml_rank"), 1)
+
+    def test_stale_scores_rejected_with_no_neutral_fallback(self):
+        old_date = (datetime.date.today() - datetime.timedelta(days=45)).isoformat()
+        _write_temp_scores_csv(self._tmp.name, old_date)
+        ctx = get_ml_context("MRVL", max_age_days=30)
+        self.assertFalse(ctx["in_scope"])
+        self.assertEqual(ctx["model_status"], "STALE_SCORE")
+        self.assertIsNone(ctx["ml_score"])
+        self.assertEqual(ctx["ml_weight"], 0.0)
+        self.assertEqual(get_all_ml_scores(max_age_days=30), [])
 
 
 if __name__ == "__main__":

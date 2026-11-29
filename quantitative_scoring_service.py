@@ -654,7 +654,7 @@ class QuantitativeScoringService:
                     ts = datetime.datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
                     if ts.tzinfo is None:
                         ts = ts.replace(tzinfo=None)
-                    ref = datetime.datetime.utcnow().replace(tzinfo=None)
+                    ref = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
                     age = (ref - ts.replace(tzinfo=None)).days
                     if age > max_age_days:
                         freshness = "stale"
@@ -1322,8 +1322,8 @@ class QuantitativeScoringService:
     def _items_are_fresh(items, max_days: int, date_key: str) -> bool:
         if not items:
             return False
-        from datetime import datetime
-        now = datetime.utcnow()
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
         for item in items:
             stamp = (item or {}).get(date_key)
             if not stamp:

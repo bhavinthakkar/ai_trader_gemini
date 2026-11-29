@@ -82,7 +82,7 @@ class TestSellCriteriaSymmetry(unittest.TestCase):
         self.assertEqual(out["structural_short_target_price"], 95.0)
 
     def test_short_vetoed_when_composite_above_ceiling(self):
-        """A short is vetoed if composite > 40 and no extension certificate exists."""
+        """A short is vetoed if composite > policy short_maximum (45) and no extension certificate exists."""
         m_data = dict(self.base_m_data)
         m_data["deterministic_5pillar_scores"] = {
             "composite_quantitative_score": 55.0,  # Neutral/bullish, not a breakdown
@@ -97,7 +97,7 @@ class TestSellCriteriaSymmetry(unittest.TestCase):
         )
         self.assertEqual(out["decision"], "HOLD")
         self.assertEqual(out["no_trade_reason"], "INSUFFICIENT_EVIDENCE")
-        self.assertTrue(any("deterministic composite" in r and "> 40" in r for r in out["key_risks"]))
+        self.assertTrue(any("deterministic composite" in r and "> 45" in r for r in out["key_risks"]))
 
     def test_short_vetoed_when_reward_risk_too_low(self):
         """A short is vetoed if short RR < 1.5 (e.g. overhead stop is too distant relative to support)."""

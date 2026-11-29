@@ -4,7 +4,7 @@ import requests
 import finnhub
 import subprocess
 import yfinance as yf
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
 from gloomberb_service import GloomberbService
 
@@ -61,7 +61,7 @@ class AnalystAgent:
                             date_str = str(item.get("date", ""))[:10]
                             try:
                                 action_date = datetime.strptime(date_str, "%Y-%m-%d")
-                                if datetime.now() - action_date > timedelta(days=30):
+                                if datetime.now(timezone.utc).replace(tzinfo=None) - action_date > timedelta(days=30):
                                     continue
                             except Exception:
                                 pass
@@ -122,8 +122,9 @@ class AnalystAgent:
 
         # 3. Upgrades & Downgrades (Finnhub Premium Endpoint - handle 403 silently)
         try:
-            from_date = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
-            to_date = datetime.now().strftime("%Y-%m-%d")
+            utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
+            from_date = (utc_now - timedelta(days=30)).strftime("%Y-%m-%d")
+            to_date = utc_now.strftime("%Y-%m-%d")
 
             ud_res = self.finnhub_client.upgrade_downgrade(symbol=symbol, _from=from_date, to=to_date)
             if ud_res and isinstance(ud_res, list):
@@ -134,7 +135,7 @@ class AnalystAgent:
                         date_str = str(raw_date)[:10]
                         try:
                             action_date = datetime.strptime(date_str, "%Y-%m-%d")
-                            if datetime.now() - action_date > timedelta(days=30):
+                            if utc_now - action_date > timedelta(days=30):
                                 continue
                         except Exception:
                             pass
@@ -175,7 +176,7 @@ class AnalystAgent:
                         date_str = str(row.get("GradeDate", ""))[:10]
                         try:
                             action_date = datetime.strptime(date_str, "%Y-%m-%d")
-                            if datetime.now() - action_date > timedelta(days=30):
+                            if datetime.now(timezone.utc).replace(tzinfo=None) - action_date > timedelta(days=30):
                                 continue
                         except Exception:
                             pass

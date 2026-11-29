@@ -64,17 +64,43 @@ class HistoricalEvaluationConfig:
     drawdown_dampener_factor: float = 0.50
     drawdown_halt_pct: float = 0.20
     
-    # Setup Thresholds
+    # Setup Thresholds (defaults match config/trading_policy.yaml)
     pullback_score_minimum: float = 60.0
-    dip_score_minimum: float = 52.0
+    dip_score_minimum: float = 48.0
     pullback_drop_min_pct: float = 1.5
     pullback_drop_max_pct: float = 8.0
     pullback_rsi_min: float = 40.0
     pullback_rsi_max: float = 55.0
     dip_drop_min_pct: float = 5.0
-    dip_drop_max_pct: float = 15.0
-    dip_rsi_min: float = 30.0
+    dip_drop_max_pct: float = 30.0
+    dip_rsi_min: float = 20.0
     dip_rsi_max: float = 45.0
+
+    @classmethod
+    def from_policy(cls, policy: Optional[TradingPolicy] = None) -> "HistoricalEvaluationConfig":
+        """Constructs an evaluation config aligned with TradingPolicy thresholds."""
+        pol = policy or get_default_policy()
+        return cls(
+            max_single_stock_pct=pol.portfolio_risk.max_single_stock_pct,
+            risk_per_trade_pct=pol.portfolio_risk.max_risk_fraction_per_trade,
+            commission_per_share=pol.execution.default_commission_per_share,
+            min_commission=pol.execution.min_commission_per_order,
+            half_spread_bps=pol.trade_quality.slippage_bps,
+            slippage_bps=pol.trade_quality.slippage_bps,
+            earnings_blackout_sessions=pol.events.earnings_blackout_sessions,
+            drawdown_warning_pct=pol.portfolio_risk.drawdown_warning_pct,
+            drawdown_dampener_factor=pol.portfolio_risk.drawdown_dampener_factor,
+            pullback_score_minimum=pol.pullback.composite_minimum,
+            dip_score_minimum=pol.scores.dip_buy_minimum,
+            pullback_drop_min_pct=pol.pullback.min_pullback_drop_pct,
+            pullback_drop_max_pct=pol.pullback.max_pullback_drop_pct,
+            pullback_rsi_min=pol.pullback.rsi_min,
+            pullback_rsi_max=pol.pullback.rsi_max,
+            dip_drop_min_pct=pol.dip_buy.min_drop_pct_5d,
+            dip_drop_max_pct=pol.dip_buy.max_drop_pct_5d,
+            dip_rsi_min=pol.dip_buy.min_rsi,
+            dip_rsi_max=pol.dip_buy.max_rsi,
+        )
 
 
 @dataclass
@@ -201,8 +227,9 @@ def load_price_and_indicator_matrix(
     ret_5d = close.pct_change(5, fill_method=None)
     ret_20d = close.pct_change(20, fill_method=None)
 
-    # Precompute SPY relative return
-    spy_ret_20d = close["SPY"].pct_change(20, fill_method=None)
+    # Precompute market benchmark relative return (SPY or ^GSPC fallback)
+    bench_col = "SPY" if "SPY" in close.columns else ("^GSPC" if "^GSPC" in close.columns else close.columns[0])
+    spy_ret_20d = close[bench_col].pct_change(20, fill_method=None)
     rel_sp500_1m = ret_20d.sub(spy_ret_20d, axis=0)
 
     # 20d High and Low for range proximity
@@ -255,13 +282,14 @@ def simulate_setup_backtest(
     rel_sp500_1m = matrices["rel_sp500_1m"]
 
     tickers = [t for t in close.columns if t not in ("SPY", "^GSPC")]
-    spy_close = close["SPY"]
+    bench_col = "SPY" if "SPY" in close.columns else ("^GSPC" if "^GSPC" in close.columns else close.columns[0])
+    spy_close = close[bench_col]
     spy_ma200 = spy_close.rolling(200).mean()
 
     # Filter valid trading dates (excluding non-trading or trailing NaN rows)
     dates = [
         d for d in close.index
-        if cfg.start_date <= str(d)[:10] <= cfg.end_date and pd.notna(close.loc[d, "SPY"])
+        if cfg.start_date <= str(d)[:10] <= cfg.end_date and pd.notna(close.loc[d, bench_col])
     ]
     if not dates:
         return [], [], 0
@@ -712,8 +740,8 @@ def run_historical_setups_evaluation(
     - COMBINED strategy
     And verifies the Out-of-Sample Historical Promotion Gate.
     """
-    cfg = config or HistoricalEvaluationConfig()
     active_policy = policy or get_default_policy()
+    cfg = config or HistoricalEvaluationConfig.from_policy(active_policy)
     promotion_cfg = active_policy.shadow_trading
     _, matrices = load_price_and_indicator_matrix(prices_path=prices_path)
 

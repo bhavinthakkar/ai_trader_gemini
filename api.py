@@ -16,12 +16,15 @@ import os
 import sys
 import json
 import asyncio
+import secrets
+import threading
 import subprocess
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, BackgroundTasks, HTTPException, Query, status
+from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -68,25 +71,82 @@ from quant.order_execution import (
 
 
 BASE_DIR = Path(__file__).resolve().parent
+MAX_TRACKED_JOBS = 100
+_LOCAL_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+# In-memory background task registry & concurrency semaphore
+RUNNING_JOBS: Dict[str, Dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
+ANALYSIS_SEMAPHORE = threading.BoundedSemaphore(1)
+
+
+def _prune_finished_jobs_locked() -> None:
+    """Evict oldest finished jobs when RUNNING_JOBS exceeds MAX_TRACKED_JOBS."""
+    if len(RUNNING_JOBS) <= MAX_TRACKED_JOBS:
+        return
+    removable = [
+        jid for jid, info in RUNNING_JOBS.items()
+        if info.get("status") not in ("queued", "running")
+    ]
+    for jid in removable:
+        if len(RUNNING_JOBS) <= MAX_TRACKED_JOBS:
+            break
+        RUNNING_JOBS.pop(jid, None)
+
+
+def require_api_auth(request: Request) -> None:
+    """Enforce API token auth on mutating endpoints when configured or called non-locally."""
+    expected_key = os.environ.get("AI_TRADER_API_KEY", "").strip()
+    provided_key = (request.headers.get("X-API-Key") or "").strip()
+    if not provided_key:
+        auth_header = (request.headers.get("Authorization") or "").strip()
+        if auth_header.lower().startswith("bearer "):
+            provided_key = auth_header[7:].strip()
+
+    if expected_key:
+        if not provided_key or not secrets.compare_digest(provided_key, expected_key):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing API key.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return
+
+    client_host = request.client.host if request.client else ""
+    if client_host not in _LOCAL_CLIENT_HOSTS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Non-local mutating API access requires AI_TRADER_API_KEY to be configured.",
+        )
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
 
 # Initialize FastAPI app
 app = FastAPI(
     title="AI Trader API",
     description="High-performance REST API powering the AI Trader mobile and web applications",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
-# Enable CORS for cross-origin mobile and web requests
+# Restrict CORS origins; credentials disabled if wildcard is explicitly configured
+_raw_cors = os.environ.get(
+    "AI_TRADER_CORS_ORIGINS",
+    "http://localhost:8501,http://127.0.0.1:8501,http://localhost:8081,http://127.0.0.1:8081,http://localhost:19006",
+)
+ALLOWED_CORS_ORIGINS = [o.strip() for o in _raw_cors.split(",") if o.strip()] or ["http://localhost:8501"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=ALLOWED_CORS_ORIGINS,
+    allow_credentials=("*" not in ALLOWED_CORS_ORIGINS),
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# In-memory background task registry
-RUNNING_JOBS: Dict[str, Dict[str, Any]] = {}
 
 
 # ==========================================
@@ -114,11 +174,6 @@ class PurgeRequest(BaseModel):
 # ==========================================
 # Lifecycle & Health Endpoints
 # ==========================================
-
-@app.on_event("startup")
-def startup_event():
-    init_db()
-
 
 @app.get("/api/health", tags=["System"])
 def health_check():
@@ -276,7 +331,7 @@ def fetch_stock_evidence(
     }
 
 
-@app.delete("/api/signals/purge", tags=["Signals"])
+@app.delete("/api/signals/purge", tags=["Signals"], dependencies=[Depends(require_api_auth)])
 def purge_old_signals(req: PurgeRequest):
     """Permanently purges records older than N days from SQLite database."""
     deleted_count = delete_signals_older_than(days=req.days)
@@ -341,39 +396,48 @@ def resolve_ticker(
 # ==========================================
 
 def _run_single_analysis_job(job_id: str, symbol: str, model: str, is_eu: bool):
-    """Worker task executing main.py in a background process."""
-    RUNNING_JOBS[job_id]["status"] = "running"
-    RUNNING_JOBS[job_id]["started_at"] = datetime.now(timezone.utc).isoformat()
+    """Worker task executing main.py in a serialized background subprocess."""
+    with ANALYSIS_SEMAPHORE:
+        with JOBS_LOCK:
+            if job_id not in RUNNING_JOBS:
+                return
+            RUNNING_JOBS[job_id]["status"] = "running"
+            RUNNING_JOBS[job_id]["started_at"] = datetime.now(timezone.utc).isoformat()
 
-    effective_model = model or "flint"
+        effective_model = model or "flint"
 
-    main_script = BASE_DIR / "main.py"
-    cmd = [sys.executable, str(main_script), effective_model, symbol]
-    if is_eu:
-        cmd.append("--eu")
+        main_script = BASE_DIR / "main.py"
+        cmd = [sys.executable, str(main_script), effective_model, symbol]
+        if is_eu:
+            cmd.append("--eu")
 
-    try:
-        proc = subprocess.run(cmd, cwd=str(BASE_DIR), capture_output=True, text=True, timeout=300)
-        RUNNING_JOBS[job_id]["exit_code"] = proc.returncode
-        RUNNING_JOBS[job_id]["completed_at"] = datetime.now(timezone.utc).isoformat()
-        if proc.returncode == 0:
-            if "No analysis results generated." in (proc.stdout or ""):
-                RUNNING_JOBS[job_id]["status"] = "failed"
-                RUNNING_JOBS[job_id]["error"] = f"No analysis results generated for {symbol}. Insufficient price data or ticker not found."
-            else:
-                RUNNING_JOBS[job_id]["status"] = "completed"
-        else:
-            RUNNING_JOBS[job_id]["status"] = "failed"
-            RUNNING_JOBS[job_id]["error"] = proc.stderr[-1000:] if proc.stderr else proc.stdout[-1000:]
-    except subprocess.TimeoutExpired:
-        RUNNING_JOBS[job_id]["status"] = "timeout"
-        RUNNING_JOBS[job_id]["error"] = "Analysis exceeded timeout limit (300s)."
-    except Exception as e:
-        RUNNING_JOBS[job_id]["status"] = "error"
-        RUNNING_JOBS[job_id]["error"] = str(e)
+        try:
+            proc = subprocess.run(cmd, cwd=str(BASE_DIR), capture_output=True, text=True, timeout=300)
+            with JOBS_LOCK:
+                RUNNING_JOBS[job_id]["exit_code"] = proc.returncode
+                RUNNING_JOBS[job_id]["completed_at"] = datetime.now(timezone.utc).isoformat()
+                if proc.returncode == 0:
+                    if "No analysis results generated." in (proc.stdout or ""):
+                        RUNNING_JOBS[job_id]["status"] = "failed"
+                        RUNNING_JOBS[job_id]["error"] = f"No analysis results generated for {symbol}. Insufficient price data or ticker not found."
+                    else:
+                        RUNNING_JOBS[job_id]["status"] = "completed"
+                else:
+                    RUNNING_JOBS[job_id]["status"] = "failed"
+                    RUNNING_JOBS[job_id]["error"] = proc.stderr[-1000:] if proc.stderr else proc.stdout[-1000:]
+        except subprocess.TimeoutExpired:
+            with JOBS_LOCK:
+                RUNNING_JOBS[job_id]["status"] = "timeout"
+                RUNNING_JOBS[job_id]["completed_at"] = datetime.now(timezone.utc).isoformat()
+                RUNNING_JOBS[job_id]["error"] = "Analysis exceeded timeout limit (300s)."
+        except Exception as e:
+            with JOBS_LOCK:
+                RUNNING_JOBS[job_id]["status"] = "error"
+                RUNNING_JOBS[job_id]["completed_at"] = datetime.now(timezone.utc).isoformat()
+                RUNNING_JOBS[job_id]["error"] = str(e)
 
 
-@app.post("/api/analyze", tags=["Execution"])
+@app.post("/api/analyze", tags=["Execution"], dependencies=[Depends(require_api_auth)])
 def trigger_analysis(req: AnalyzeRequest, background_tasks: BackgroundTasks):
     """Triggers a 6-agent AI analysis on a specific stock symbol or ISIN."""
     clean_sym = req.symbol.strip().upper()
@@ -387,15 +451,31 @@ def trigger_analysis(req: AnalyzeRequest, background_tasks: BackgroundTasks):
 
     req_model = req.model if req.model else "flint"
 
-    job_id = f"job_{target_symbol}_{int(datetime.now().timestamp())}"
+    with JOBS_LOCK:
+        for existing in RUNNING_JOBS.values():
+            if (
+                existing.get("target_symbol") == target_symbol
+                and existing.get("model") == req_model
+                and existing.get("status") in ("queued", "running")
+            ):
+                return {
+                    "job_id": existing["job_id"],
+                    "target_symbol": target_symbol,
+                    "model": existing.get("model", req_model),
+                    "status": existing["status"],
+                    "deduplicated": True,
+                    "message": f"Analysis already {existing['status']} for '{target_symbol}'.",
+                }
 
-    RUNNING_JOBS[job_id] = {
-        "job_id": job_id,
-        "target_symbol": target_symbol,
-        "model": req_model,
-        "status": "queued",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
+        _prune_finished_jobs_locked()
+        job_id = f"job_{target_symbol}_{int(datetime.now(timezone.utc).timestamp())}_{secrets.token_hex(3)}"
+        RUNNING_JOBS[job_id] = {
+            "job_id": job_id,
+            "target_symbol": target_symbol,
+            "model": req_model,
+            "status": "queued",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
 
     background_tasks.add_task(
         _run_single_analysis_job,
@@ -474,7 +554,7 @@ def fetch_ml_leaderboard(
 # Outcome Evaluation & Portfolio Reviews
 # ==========================================
 
-@app.post("/api/outcomes/evaluate", tags=["Evaluation"])
+@app.post("/api/outcomes/evaluate", tags=["Evaluation"], dependencies=[Depends(require_api_auth)])
 def evaluate_outcomes():
     """Evaluates pending forward trade outcomes against actual historical market price action."""
     evaluated_count = update_signal_outcomes()
@@ -616,18 +696,19 @@ def fetch_execution_orders(
 @app.get("/api/execution/kill-switch", tags=["Execution"])
 def get_kill_switch_state():
     """Returns current operational kill switch state."""
+    GLOBAL_KILL_SWITCH.sync_from_db()
     status_dict = GLOBAL_KILL_SWITCH.get_status()
     db_state = get_latest_kill_switch_state()
     return {
         "is_tripped": status_dict["is_tripped"],
         "reason": status_dict["trip_reason"] or (db_state.get("reason") if db_state else None),
-        "tripped_at": status_dict["trip_timestamp"] or (db_state.get("tripped_at") if db_state else None),
+        "tripped_at": status_dict["trip_timestamp"] or (db_state.get("timestamp") if db_state else None),
         "details": status_dict["trip_details"] or (db_state.get("details") if db_state else ""),
         "actor": status_dict["tripped_by"] or (db_state.get("actor") if db_state else "SYSTEM"),
     }
 
 
-@app.post("/api/execution/kill-switch/trip", tags=["Execution"])
+@app.post("/api/execution/kill-switch/trip", tags=["Execution"], dependencies=[Depends(require_api_auth)])
 def trip_kill_switch(req: KillSwitchTripRequest):
     """Trips the operational kill switch to freeze all new trade risk."""
     reason_enum = KillSwitchReason.MANUAL_OPERATOR_TRIP
@@ -644,7 +725,7 @@ def trip_kill_switch(req: KillSwitchTripRequest):
     }
 
 
-@app.post("/api/execution/kill-switch/reset", tags=["Execution"])
+@app.post("/api/execution/kill-switch/reset", tags=["Execution"], dependencies=[Depends(require_api_auth)])
 def reset_kill_switch(operator: str = Query(default="MobileClient"), reason: str = Query(default="Manual operator reset")):
     """Resets the operational kill switch to allow trading."""
     GLOBAL_KILL_SWITCH.reset(actor=operator, reason=reason)

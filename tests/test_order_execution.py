@@ -177,7 +177,7 @@ def test_order_cancellation_and_rejection(policy):
 
 def test_pre_flight_validation_success(policy, fresh_quote, sample_portfolio):
     """Verifies that an order passing all constraints is certified valid."""
-    validator = PreFlightOrderValidator(policy=policy)
+    validator = PreFlightOrderValidator(policy=policy, kill_switch=OperationalKillSwitch())
     res = validator.validate(
         ticker="NVDA",
         side=OrderSide.BUY,

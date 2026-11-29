@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -33,20 +34,32 @@ import pandas as pd
 from quant.portfolio_controls import DEFAULT_UNIVERSE_TAXONOMY
 
 
-DATA_DIR = Path("data")
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
 
 def get_default_focused_paths() -> Tuple[Path, Path]:
-    """Resolves focused 25 predictions and prices file paths."""
+    """Resolves focused 25 predictions and prices file paths without hardcoded user paths."""
+    repo_root = Path(__file__).resolve().parents[1]
+    parent_dir = repo_root.parent
+    data_roots: List[Path] = []
+    env_dir = os.getenv("STOCK_ML_DATA_DIR")
+    if env_dir:
+        data_roots.append(Path(env_dir))
+    data_roots.extend([
+        parent_dir / "stock-ml" / "data",
+        parent_dir / "stock_ml" / "data",
+        repo_root / "data",
+    ])
+
     pred_candidates = [
-        Path("/home/bhavin/Desktop/git/stock_ml/data/xgb_focused_walk_forward_predictions.parquet"),
-        Path("/home/bhavin-thakkar/gitClient/stock-ml/data/xgb_focused_walk_forward_predictions.parquet"),
-        DATA_DIR / "xgb_focused_walk_forward_predictions.parquet",
+        root / name
+        for root in data_roots
+        for name in ("xgb_focused_walk_forward_predictions.parquet", "xgb_lambdamart_walk_forward_predictions.parquet")
     ]
     price_candidates = [
-        Path("/home/bhavin/Desktop/git/stock_ml/data/focused_prices.pkl"),
-        Path("/home/bhavin-thakkar/gitClient/stock-ml/data/focused_prices.pkl"),
-        DATA_DIR / "focused_prices.pkl",
+        root / name
+        for root in data_roots
+        for name in ("focused_prices.pkl", "prices.pkl")
     ]
 
     pred_path = next((p for p in pred_candidates if p.is_file()), pred_candidates[0])

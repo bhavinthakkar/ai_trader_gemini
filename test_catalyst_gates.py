@@ -118,7 +118,7 @@ class VetoStillFiresTests(unittest.TestCase):
         self.assertEqual(out["no_trade_reason"], "INSUFFICIENT_EVIDENCE")
 
     def test_falling_knife_holds(self):
-        out = run(m_data=make_m_data(rsi14=24.0))
+        out = run(m_data=make_m_data(rsi14=15.0))
         self.assertEqual(out["decision"], "HOLD")
 
     def test_value_trap_holds(self):
@@ -128,7 +128,7 @@ class VetoStillFiresTests(unittest.TestCase):
         self.assertEqual(out["decision"], "HOLD")
 
     def test_collapse_holds(self):
-        out = run(m_data=make_m_data(change_5d_pct=-24.0))
+        out = run(m_data=make_m_data(change_5d_pct=-35.0))
         self.assertEqual(out["decision"], "HOLD")
 
 

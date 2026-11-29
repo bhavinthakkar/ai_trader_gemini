@@ -565,7 +565,7 @@ def run_master(
 
     # Export combined JSON output if requested
     master_report = {
-        "timestamp": datetime.datetime.now().isoformat(),
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "model": model,
         "market": market,
         "prefer_exchange": prefer_exchange,

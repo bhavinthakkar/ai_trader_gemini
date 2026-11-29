@@ -14,10 +14,15 @@ Implements Step 3.5 ML Export, Freshness, and Fallback Behavior:
 from __future__ import annotations
 
 import csv
+import logging
 import os
 from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
+
+logger = logging.getLogger(__name__)
+_CSV_CACHE: Dict[str, Tuple[int, List[dict]]] = {}
+_WARNED_STALE_PATHS: set[str] = set()
 
 ROOT = Path(__file__).resolve().parent
 
@@ -272,12 +277,19 @@ def _resolve_score_file_paths(custom_path: Union[str, os.PathLike, None] = None)
 
 
 def _read_scores_file(path: Path) -> List[dict]:
-    """Read CSV rows safely from disk."""
+    """Read CSV rows safely from disk with mtime-based in-memory caching."""
     if not path.is_file():
         return []
     try:
+        resolved_key = str(path.resolve())
+        mtime_ns = path.stat().st_mtime_ns
+        cached = _CSV_CACHE.get(resolved_key)
+        if cached and cached[0] == mtime_ns:
+            return cached[1]
         with path.open(newline="", encoding="utf-8") as handle:
-            return list(csv.DictReader(handle))
+            rows = list(csv.DictReader(handle))
+        _CSV_CACHE[resolved_key] = (mtime_ns, rows)
+        return rows
     except OSError:
         return []
 
@@ -496,6 +508,7 @@ def get_all_ml_scores(
         return []
 
     results = []
+    stale_count = 0
     is_focused = "focused" in str(path.name).lower() or len(rows) <= 50
 
     for row in rows:
@@ -508,12 +521,16 @@ def get_all_ml_scores(
                 continue
             score_date = date.fromisoformat(str(date_raw)[:10])
 
-            is_fresh, _, age_days = verify_session_freshness(
+            is_fresh, freshness_status, age_days = verify_session_freshness(
                 score_date,
                 expected_session_date=expected_session_date,
                 max_age_days=max_age_days,
             )
-            if not is_fresh or int(row.get("target_horizon_sessions", 20) or 20) != 20:
+            if not is_fresh:
+                if freshness_status == "STALE_SCORE":
+                    stale_count += 1
+                continue
+            if int(row.get("target_horizon_sessions", 20) or 20) != 20:
                 continue
 
             pct_val = (
@@ -574,6 +591,17 @@ def get_all_ml_scores(
             })
         except (ValueError, KeyError, TypeError):
             continue
+
+    if not results and stale_count > 0:
+        path_key = str(path.resolve())
+        if path_key not in _WARNED_STALE_PATHS:
+            _WARNED_STALE_PATHS.add(path_key)
+            logger.warning(
+                "All %d ML scores in %s are stale (max_age_days=%d); ML weighting disabled.",
+                stale_count,
+                path,
+                max_age_days,
+            )
 
     results.sort(key=lambda x: x["rank"])
     return results

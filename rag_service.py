@@ -1,9 +1,60 @@
 import os
+import re
+import math
 import json
+import threading
 import datetime
 import numpy as np
+from collections import Counter
 from collections.abc import Mapping
 from typing import List, Dict, TypeAlias, Optional, Union, Any
+
+_EMBED_MODEL_CACHE: Dict[str, Any] = {}
+_EMBED_MODEL_LOCK = threading.Lock()
+_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*")
+
+
+def _get_shared_embed_model(model_name: str = "BAAI/bge-small-en-v1.5") -> "TextEmbedding":
+    """Return a cached FastEmbed TextEmbedding instance to avoid reloading ONNX weights."""
+    with _EMBED_MODEL_LOCK:
+        model = _EMBED_MODEL_CACHE.get(model_name)
+        if model is None:
+            print(f"[Metadata-Hybrid RAG] Loading FastEmbed {model_name} 384-dim dense embedding model...")
+            model = TextEmbedding(model_name=model_name)
+            _EMBED_MODEL_CACHE[model_name] = model
+        return model
+
+
+def _tokenize_bm25(text: str) -> List[str]:
+    return _TOKEN_RE.findall((text or "").lower())
+
+
+def _compute_bm25_normalized(
+    query_tokens: List[str],
+    doc_term_freqs: List[Counter],
+    doc_lengths: List[int],
+    idf: Dict[str, float],
+    avg_dl: float,
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> List[float]:
+    """Compute BM25 keyword scores normalized to [0.0, 1.0] across chunks."""
+    if not doc_term_freqs or not query_tokens or avg_dl <= 0:
+        return [0.0] * len(doc_term_freqs)
+    scores: List[float] = []
+    unique_q = set(query_tokens)
+    for tf, dl in zip(doc_term_freqs, doc_lengths):
+        s = 0.0
+        denom_norm = k1 * (1.0 - b + b * (dl / avg_dl))
+        for term in unique_q:
+            freq = tf.get(term, 0)
+            if freq > 0:
+                s += idf.get(term, 0.0) * ((freq * (k1 + 1.0)) / (freq + denom_norm))
+        scores.append(s)
+    max_s = max(scores) if scores else 0.0
+    if max_s <= 0.0:
+        return [0.0] * len(scores)
+    return [s / max_s for s in scores]
 
 _JSONScalar: TypeAlias = str | int | float | bool | None
 _JSONValue: TypeAlias = _JSONScalar | list["_JSONValue"] | dict[str, "_JSONValue"]
@@ -70,7 +121,7 @@ def compute_recency_score(published_at_str: str, time_horizon: str = "CURRENT") 
         return 0.95 if time_horizon == "HISTORICAL" else 0.85
     try:
         pub_dt = datetime.datetime.strptime(published_at_str[:10], "%Y-%m-%d")
-        now = datetime.datetime.now()
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
         days_diff = (now - pub_dt).days
 
         if time_horizon == "HISTORICAL":
@@ -475,8 +526,7 @@ Schema:
 
     def __init__(self, top_k: int = 8):
         self.top_k = top_k
-        print("[Metadata-Hybrid RAG] Loading FastEmbed BAAI/bge-small-en-v1.5 384-dim dense embedding model...")
-        self.embed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
+        self.embed_model = _get_shared_embed_model("BAAI/bge-small-en-v1.5")
         self.text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=450,
             chunk_overlap=50,
@@ -556,7 +606,8 @@ Schema:
         """
         docs = []
         symbol = gloomberb_payload.get("symbol", "N/A")
-        today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+        utc_now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        today_str = utc_now.strftime("%Y-%m-%d")
 
         # 1. Gloomberb News Catalysts -> CURRENT (within about 30d) or HISTORICAL
         for item in gloomberb_payload.get("news", []):
@@ -564,7 +615,7 @@ Schema:
             rel_score = 0.90 if any(w in src.lower() for w in ["reuters", "bloomberg", "wsj", "gloomberb"]) else 0.70
             pub_date = str(item.get('published_at') or item.get('publishedAt') or today_str)[:10]
             try:
-                days_diff = (datetime.datetime.now() - datetime.datetime.strptime(pub_date, "%Y-%m-%d")).days
+                days_diff = (utc_now - datetime.datetime.strptime(pub_date, "%Y-%m-%d")).days
                 horizon = "CURRENT" if days_diff <= 30 else "HISTORICAL"
             except Exception:
                 horizon = "CURRENT"
@@ -930,22 +981,48 @@ Schema:
         norm_docs[norm_docs == 0] = 1e-9
 
         questions_dict = self.get_analytical_questions(symbol)
+        question_items = list(questions_dict.items())
+        query_texts = [q_info["query"] for _, q_info in question_items]
+        query_embeddings = self.generate_embeddings(query_texts) if query_texts else np.empty((0, 0), dtype=np.float32)
+
+        # Precompute lightweight BM25 corpus statistics for exact keyword/ticker/SEC-form matching
+        doc_tokens_list = [_tokenize_bm25(t) for t in chunk_texts]
+        doc_term_freqs = [Counter(toks) for toks in doc_tokens_list]
+        doc_lengths = [len(toks) for toks in doc_tokens_list]
+        n_docs = len(doc_tokens_list)
+        avg_dl = (sum(doc_lengths) / n_docs) if n_docs > 0 else 0.0
+        df_counts: Counter = Counter()
+        for tf in doc_term_freqs:
+            for term in tf.keys():
+                df_counts[term] += 1
+        idf_map = {
+            term: math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+            for term, df in df_counts.items()
+        }
+
         categorized_results = {}
         global_used_indices = set()
         collected_evidence_records = []
 
         print(f"[Multi-Query Hybrid RAG] Executing Dual-Horizon Multi-Query Search across 6 Analytical Categories:")
 
-        for cat_name, q_info in questions_dict.items():
+        for q_idx, (cat_name, q_info) in enumerate(question_items):
             target_horizon = q_info["horizon"]
             q_text = q_info["query"]
 
-            q_emb = self.generate_embeddings([q_text])[0]
+            q_emb = query_embeddings[q_idx]
             norm_q = np.linalg.norm(q_emb)
             if norm_q == 0:
                 norm_q = 1e-9
 
             cosine_sims = np.dot(doc_embeddings, q_emb) / (norm_docs * norm_q)
+            bm25_scores = _compute_bm25_normalized(
+                _tokenize_bm25(q_text),
+                doc_term_freqs,
+                doc_lengths,
+                idf_map,
+                avg_dl,
+            )
 
             scored_chunks = []
             for idx, doc in enumerate(doc_chunks):
@@ -958,7 +1035,9 @@ Schema:
                 else:
                     horizon_penalty = 1.00
 
-                sim = float(cosine_sims[idx])
+                dense_sim = max(0.0, float(cosine_sims[idx]))
+                kw_sim = float(bm25_scores[idx])
+                sim = 0.80 * dense_sim + 0.20 * kw_sim
                 rel = float(meta.get("reliability", 0.75))
                 imp = float(meta.get("importance", 0.75))
                 pub = meta.get("published_at", "N/A")

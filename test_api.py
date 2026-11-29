@@ -1,13 +1,57 @@
+import csv
+import datetime
+import os
+import tempfile
 import unittest
 from unittest import mock
 from fastapi.testclient import TestClient
 from api import app, RUNNING_JOBS
 
 
+def _create_fresh_ml_csv() -> str:
+    tmp = tempfile.NamedTemporaryFile(suffix=".csv", delete=False)
+    tmp.close()
+    today = datetime.date.today().isoformat()
+    fieldnames = [
+        "ticker", "date", "score_date", "sector", "model_as_of",
+        "ml_rank", "ml_rank_percentile", "predicted_20d_excess_return",
+        "ml_model_name", "target_horizon_sessions", "in_top_10_portfolio",
+    ]
+    rows = [
+        ("MRVL", 1, 1.0, 0.08),
+        ("NVDA", 2, 0.8, 0.05),
+        ("AAPL", 3, 0.6, 0.03),
+        ("MSFT", 4, 0.4, 0.01),
+        ("AMD", 5, 0.2, -0.01),
+    ]
+    with open(tmp.name, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for sym, rk, pct, ret in rows:
+            writer.writerow({
+                "ticker": sym, "date": today, "score_date": today,
+                "sector": "Information Technology", "model_as_of": today,
+                "ml_rank": rk, "ml_rank_percentile": pct,
+                "predicted_20d_excess_return": ret,
+                "ml_model_name": "xgb_focused_test",
+                "target_horizon_sessions": 20, "in_top_10_portfolio": "True",
+            })
+    return tmp.name
+
+
 class TestAPI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = TestClient(app)
+        cls._ml_csv = _create_fresh_ml_csv()
+        cls._ml_env_patch = mock.patch.dict(os.environ, {"STOCK_ML_SCORES_PATH": cls._ml_csv})
+        cls._ml_env_patch.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._ml_env_patch.stop()
+        if os.path.exists(cls._ml_csv):
+            os.remove(cls._ml_csv)
 
     def test_health_check(self):
         resp = self.client.get("/api/health")

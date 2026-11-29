@@ -238,7 +238,9 @@ class TestCandidateFeedingIntoGates:
         assert StandardReasonCode.BUY_ORDER_CERTIFIED in out["gate_results"]["reason_codes"]
 
     def test_catalyst_dip_rejected_by_buy_floor_when_score_below_dip_floor(self):
-        """Catalyst dip candidate with score 46.0 (< 48.0 dip floor) reaches gates and is rejected by BUY_FLOOR."""
+        """Catalyst dip setup with score 46.0 (< 48.0 dip floor) is blocked by aligned policy & BuyFloorGate."""
+        from quant.compliance_gates import BuyFloorGate
+
         policy = load_policy_config()
         m_data = _make_valid_market_data(
             current_price=100.0,
@@ -270,13 +272,25 @@ class TestCandidateFeedingIntoGates:
             policy=policy,
         )
 
+        # Aligned policy (48.0) refuses uncertified dip before compliance gates
         assert out["model_decision"] == "HOLD"
-        assert out["candidate_action"] == "BUY"
-        assert out["candidate_type"] == "CATALYST_DIP_BUY"
+        assert out["candidate_action"] == "HOLD"
+        assert out["candidate_type"] == "NO_SETUP"
         assert out["final_decision"] == "HOLD"
-        assert StandardGateName.BUY_FLOOR in out["gate_results"]["failed_gates"]
-        assert StandardReasonCode.SCORE_BELOW_BUY_THRESHOLD in out["gate_results"]["reason_codes"]
-        assert StandardReasonCode.SCORE_BELOW_BUY_THRESHOLD in out["rejection_reasons"]
+
+        # BuyFloorGate independently enforces the 48.0 dip floor if reached directly
+        gate_res = BuyFloorGate.evaluate(
+            candidate_decision="BUY",
+            composite_score=46.0,
+            catalyst_path="DIP_BUY",
+            rsi14=38.0,
+            drawdown_5d_pct=7.5,
+            valuation_history_score=71.0,
+            peer_valuation_score=66.0,
+            policy=policy,
+        )
+        assert gate_res.passed is False
+        assert gate_res.reason_code == "COMPOSITE_BELOW_FLOOR"
 
     def test_candidate_rejected_by_earnings_blackout(self):
         """A qualifying candidate (score 65.0) within earnings blackout reaches gates and is rejected by EVENT_RISK."""

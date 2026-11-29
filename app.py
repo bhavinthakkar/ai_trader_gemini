@@ -442,7 +442,7 @@ except Exception:
     pass
 
 st.sidebar.markdown("---")
-if st.sidebar.button("🔄 Refresh Report Data", use_container_width=True):
+if st.sidebar.button("🔄 Refresh Report Data", width="stretch"):
     st.rerun()
 
 # Main App Layout
@@ -976,7 +976,7 @@ with tab2:
         ).strip().upper()
     with lookup_col2:
         st.markdown("<div class='hide-on-mobile' style='height: 28px;'></div>", unsafe_allow_html=True)
-        analyze_isin_btn = st.button("🚀 Analyze with Ling 3.1", key="analyze_isin_button", use_container_width=True)
+        analyze_isin_btn = st.button("🚀 Analyze with Recursive: Flint", key="analyze_isin_button", width="stretch")
 
     symbol_list = [s["symbol"] for s in latest_signals] if latest_signals else []
 
@@ -1588,7 +1588,7 @@ with tab4:
             help="Number of top active stocks to sequentially analyze with main.py using Recursive: Flint (free) ('flint')"
         )
     with top_ctrl3:
-        if st.button("🔄 Refresh Active Data", key="refresh_active_stocks", use_container_width=True):
+        if st.button("🔄 Refresh Active Data", key="refresh_active_stocks", width="stretch"):
             get_cached_active_stocks.clear()
             st.rerun()
 
@@ -1596,7 +1596,7 @@ with tab4:
             "🚀 Refresh active data & Analyse",
             key="refresh_and_analyse_stocks",
             help="Refreshes active stocks data and executes master.py using Recursive: Flint (free) (flint)",
-            use_container_width=True,
+            width="stretch",
             type="primary"
         )
 
@@ -1642,7 +1642,7 @@ with tab4:
                 rc = proc.wait()
                 if rc == 0:
                     status_box.update(label=f"✅ Master Analysis Complete for Top {analyse_count} Stocks!", state="complete", expanded=False)
-                    st.success(f"Successfully analyzed top {analyse_count} active stocks using Ling 3.1 Flash ('ling')! Trade signals saved to database.")
+                    st.success(f"Successfully analyzed top {analyse_count} active stocks using Recursive: Flint ('flint')! Trade signals saved to database.")
                 else:
                     status_box.update(label=f"⚠️ Pipeline finished with exit code {rc}", state="error", expanded=True)
                     st.warning(f"Master script exited with code {rc}. Check details in log above.")
@@ -2070,6 +2070,7 @@ with tab9:
     st.caption("Point-in-Time Shadow Trading Validation, 8 Formal Measurement Scorecards, and Operational Kill Switch (Steps 7.3 & 8).")
 
     # 1. Operational Kill Switch Controls
+    GLOBAL_KILL_SWITCH.sync_from_db()
     ks_status = GLOBAL_KILL_SWITCH.get_status()
     st.markdown("### 🛑 Operational Kill Switch")
     ks_col1, ks_col2 = st.columns([3, 1])
@@ -2085,16 +2086,16 @@ with tab9:
             st.success("✅ **KILL SWITCH OPERATIONAL & ACTIVE** | Zero-latency pre-flight gating active. Normal automated execution enabled.")
     with ks_col2:
         if ks_status["is_tripped"]:
-            if st.button("🔄 Reset / Restore Trading", type="primary", use_container_width=True, key="reset_ks_tab8"):
-                GLOBAL_KILL_SWITCH.reset(operator="WebConsole")
+            if st.button("🔄 Reset / Restore Trading", type="primary", width="stretch", key="reset_ks_tab8"):
+                GLOBAL_KILL_SWITCH.reset(actor="WebConsole", reason="Manual operator reset via WebConsole")
                 st.success("Kill switch reset! Trading execution restored.")
                 st.rerun()
         else:
-            if st.button("🚨 Emergency Trip", type="secondary", use_container_width=True, key="trip_ks_tab8"):
+            if st.button("🚨 Emergency Trip", type="secondary", width="stretch", key="trip_ks_tab8"):
                 GLOBAL_KILL_SWITCH.trip(
                     reason=KillSwitchReason.MANUAL_OPERATOR_TRIP,
-                    details={"operator": "WebConsole"},
-                    operator="WebConsole"
+                    details="Tripped via WebConsole",
+                    actor="WebConsole",
                 )
                 st.warning("Kill switch tripped! All entries frozen.")
                 st.rerun()
@@ -2259,7 +2260,7 @@ with tab10:
                 data=raw_json_str,
                 file_name="baseline_signals_audit.json",
                 mime="application/json",
-                use_container_width=True
+                width="stretch"
             )
 
         # Filter records

@@ -19,17 +19,25 @@ from __future__ import annotations
 
 import datetime
 import re
-from typing import Final, Iterable, Sequence
+from typing import TYPE_CHECKING, Final, Iterable, Sequence
 
-CATALYST_MAX_AGE_DAYS: Final[int] = 3
+from quant.policy_config import load_policy_config
 
-DIP_MIN_DROP_PCT_5D: Final[float] = 5.0
-DIP_MAX_DROP_PCT_5D: Final[float] = 15.0
-DIP_MIN_VALUATION_HISTORY: Final[float] = 60.0
-DIP_MIN_PEER_VALUATION: Final[float] = 55.0
-DIP_MIN_RSI: Final[float] = 30.0
-DIP_MIN_RVOL: Final[float] = 1.2
-DIP_MIN_COMPOSITE: Final[float] = 45.0
+if TYPE_CHECKING:
+    from quant.policy_config import TradingPolicy
+
+_DEFAULT_POLICY = load_policy_config()
+
+CATALYST_MAX_AGE_DAYS: Final[int] = _DEFAULT_POLICY.dip_buy.max_catalyst_age_days
+
+DIP_MIN_DROP_PCT_5D: Final[float] = _DEFAULT_POLICY.dip_buy.min_drop_pct_5d
+DIP_MAX_DROP_PCT_5D: Final[float] = _DEFAULT_POLICY.dip_buy.max_drop_pct_5d
+DIP_MIN_VALUATION_HISTORY: Final[float] = _DEFAULT_POLICY.dip_buy.min_valuation_history
+DIP_MIN_PEER_VALUATION: Final[float] = _DEFAULT_POLICY.dip_buy.min_peer_valuation
+DIP_MIN_RSI: Final[float] = _DEFAULT_POLICY.dip_buy.min_rsi
+DIP_MAX_RSI: Final[float] = _DEFAULT_POLICY.dip_buy.max_rsi
+DIP_MIN_RVOL: Final[float] = _DEFAULT_POLICY.dip_buy.min_rvol
+DIP_MIN_COMPOSITE: Final[float] = _DEFAULT_POLICY.dip_buy.score_minimum
 
 EXTENSION_MIN_RUNUP_PCT_5D: Final[float] = 5.0
 EXTENSION_MIN_RSI: Final[float] = 70.0
@@ -37,10 +45,10 @@ EXTENSION_MAX_PEER_VALUATION: Final[float] = 45.0
 EXTENSION_MAX_VALUATION_HISTORY: Final[float] = 45.0
 EXTENSION_MIN_RANGE_PROXIMITY: Final[float] = 0.85
 EXTENSION_MAX_COMPOSITE: Final[float] = 65.0
-SHORT_MAX_COMPOSITE: Final[float] = 40.0
+SHORT_MAX_COMPOSITE: Final[float] = _DEFAULT_POLICY.scores.short_maximum
 
-CATALYST_CONFIDENCE_BOOST: Final[float] = 0.15
-CATALYST_CONFIDENCE_CEILING: Final[float] = 0.85
+CATALYST_CONFIDENCE_BOOST: Final[float] = _DEFAULT_POLICY.dip_buy.catalyst_confidence_boost
+CATALYST_CONFIDENCE_CEILING: Final[float] = _DEFAULT_POLICY.dip_buy.catalyst_confidence_ceiling
 
 DIP_BUY: Final[str] = "DIP_BUY"
 EXTENSION_SELL: Final[str] = "EXTENSION_SELL"
@@ -141,33 +149,42 @@ def _range_proximity(technical: dict) -> float | None:
     return (price - low) / (high - low)
 
 
-def _dip_reasons(metrics: dict) -> list[str]:
+def _dip_reasons(metrics: dict, policy: TradingPolicy | None = None) -> list[str]:
+    pol = policy or _DEFAULT_POLICY
+    min_drop = pol.dip_buy.min_drop_pct_5d
+    max_drop = pol.dip_buy.max_drop_pct_5d
+    min_val_hist = pol.dip_buy.min_valuation_history
+    min_peer_val = pol.dip_buy.min_peer_valuation
+    min_rsi = pol.dip_buy.min_rsi
+    min_rvol = pol.dip_buy.min_rvol
+    min_comp = pol.dip_buy.score_minimum
+
     failed: list[str] = []
-    if (metrics["change_5d_pct"] or 0.0) > -DIP_MIN_DROP_PCT_5D:
+    if (metrics["change_5d_pct"] or 0.0) > -min_drop:
         failed.append(
             f"5-day move {metrics['change_5d_pct']}% is not a dip of at least "
-            f"-{DIP_MIN_DROP_PCT_5D}%"
+            f"-{min_drop}%"
         )
-    if metrics["valuation_history_score"] is None or metrics["valuation_history_score"] < DIP_MIN_VALUATION_HISTORY:
+    if metrics["valuation_history_score"] is None or metrics["valuation_history_score"] < min_val_hist:
         failed.append(
-            f"valuation history pillar {metrics['valuation_history_score']} < {DIP_MIN_VALUATION_HISTORY}"
+            f"valuation history pillar {metrics['valuation_history_score']} < {min_val_hist}"
         )
-    if metrics["peer_valuation_score"] is None or metrics["peer_valuation_score"] < DIP_MIN_PEER_VALUATION:
+    if metrics["peer_valuation_score"] is None or metrics["peer_valuation_score"] < min_peer_val:
         failed.append(
-            f"peer valuation pillar {metrics['peer_valuation_score']} < {DIP_MIN_PEER_VALUATION}"
+            f"peer valuation pillar {metrics['peer_valuation_score']} < {min_peer_val}"
         )
-    if metrics["rsi14"] is None or metrics["rsi14"] < DIP_MIN_RSI:
-        failed.append(f"RSI14 {metrics['rsi14']} < {DIP_MIN_RSI}: still a falling knife, not an exhausted dip")
-    if metrics["rvol_20d"] is None or metrics["rvol_20d"] < DIP_MIN_RVOL:
+    if metrics["rsi14"] is None or metrics["rsi14"] < min_rsi:
+        failed.append(f"RSI14 {metrics['rsi14']} < {min_rsi}: still a falling knife, not an exhausted dip")
+    if metrics["rvol_20d"] is None or metrics["rvol_20d"] < min_rvol:
         failed.append(
-            f"RVOL {metrics['rvol_20d']} < {DIP_MIN_RVOL}: no volume confirmation the catalyst was absorbed"
+            f"RVOL {metrics['rvol_20d']} < {min_rvol}: no volume confirmation the catalyst was absorbed"
         )
-    if metrics["composite"] is None or metrics["composite"] < DIP_MIN_COMPOSITE:
-        failed.append(f"composite {metrics['composite']} < catalyst floor {DIP_MIN_COMPOSITE}")
-    if (metrics["change_5d_pct"] or 0.0) < -DIP_MAX_DROP_PCT_5D:
+    if metrics["composite"] is None or metrics["composite"] < min_comp:
+        failed.append(f"composite {metrics['composite']} < catalyst floor {min_comp}")
+    if (metrics["change_5d_pct"] or 0.0) < -max_drop:
         failed.append(
             f"5-day move {metrics['change_5d_pct']}% is a collapse worse than "
-            f"-{DIP_MAX_DROP_PCT_5D}%: treat as a broken thesis, not a discount"
+            f"-{max_drop}%: treat as a broken thesis, not a discount"
         )
     return failed
 
@@ -208,8 +225,10 @@ def evaluate_catalyst_setup(
     news_items: Iterable[dict],
     needles: Sequence[str],
     today: datetime.date | None = None,
+    policy: TradingPolicy | None = None,
 ) -> dict:
     """Classify a symbol as a certified catalyst setup, or explain the refusal."""
+    pol = policy or _DEFAULT_POLICY
     technical = technical_data if isinstance(technical_data, dict) else {}
     scores = deterministic_scores if isinstance(deterministic_scores, dict) else {}
 
@@ -226,7 +245,8 @@ def evaluate_catalyst_setup(
         "above_ema50": bool(price is not None and ema50 is not None and price > ema50),
     }
 
-    fresh = find_fresh_catalysts(news_items, needles, today=today)
+    max_age = pol.dip_buy.max_catalyst_age_days
+    fresh = find_fresh_catalysts(news_items, needles, max_age_days=max_age, today=today)
     reasons: list[str] = []
     result: dict = {
         "direction": NO_CATALYST,
@@ -242,11 +262,11 @@ def evaluate_catalyst_setup(
 
     if not fresh:
         result["reasons"] = [
-            f"no symbol-relevant catalyst published within {CATALYST_MAX_AGE_DAYS} day(s)"
+            f"no symbol-relevant catalyst published within {max_age} day(s)"
         ]
         return result
 
-    dip_failures = _dip_reasons(metrics)
+    dip_failures = _dip_reasons(metrics, policy=pol)
     if not dip_failures:
         result.update(direction=DIP_BUY, qualified=True)
         result["reasons"] = [

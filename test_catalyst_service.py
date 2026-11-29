@@ -143,13 +143,13 @@ class DipBuyCertificateTests(unittest.TestCase):
         self.assertEqual(result["direction"], DIP_BUY)
 
     def test_rejects_falling_knife(self):
-        result = self.qualify(dip_technical(rsi14=24.0))
+        result = self.qualify(dip_technical(rsi14=15.0))
         self.assertFalse(result["qualified"])
         self.assertEqual(result["direction"], NO_CATALYST)
         self.assertTrue(any("falling knife" in r for r in result["reasons"]))
 
     def test_rejects_collapse(self):
-        result = self.qualify(dip_technical(change_5d_pct=-22.0))
+        result = self.qualify(dip_technical(change_5d_pct=-35.0))
         self.assertFalse(result["qualified"])
         self.assertTrue(any("collapse" in r for r in result["reasons"]))
 

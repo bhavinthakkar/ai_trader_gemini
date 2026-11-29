@@ -13,8 +13,12 @@ def _now_str() -> str:
 
 
 def get_connection(db_path=DB_PATH):
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    if str(db_path) != ":memory:":
+        conn.execute("PRAGMA journal_mode = WAL;")
     return conn
 
 
@@ -144,6 +148,8 @@ def init_db(db_path=DB_PATH):
         for col_name, col_type in new_columns.items():
             if col_name not in existing_cols:
                 cursor.execute(f"ALTER TABLE signals ADD COLUMN {col_name} {col_type};")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_signals_symbol_id ON signals(symbol, id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_signals_timestamp ON signals(timestamp);")
 
         # Create Portfolio Risk Review Table
         cursor.execute("""
@@ -202,6 +208,8 @@ def init_db(db_path=DB_PATH):
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_evidence_ticker ON rag_evidence_records(ticker);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_evidence_doc ON rag_evidence_records(document_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_evidence_pub_avail ON rag_evidence_records(publication_timestamp, available_timestamp);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_evidence_signal_id ON rag_evidence_records(signal_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_signal_outcomes_signal_id ON signal_outcomes(signal_id);")
 
         # Step 7.3: Order Execution Engine Schema
         cursor.execute("""
@@ -363,7 +371,7 @@ def save_results(results: list, model_used: str = "Gemini 3.6 Flash", db_path=DB
         return
 
     init_db(db_path)
-    timestamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    timestamp = _now_str()
 
     with get_connection(db_path) as conn:
         cursor = conn.cursor()
@@ -707,43 +715,91 @@ def get_latest_signals(db_path=DB_PATH, max_age_days: int | None = 7, order_by: 
                 {order_clause};
             """)
         rows = cursor.fetchall()
-        return [_enrich_signal_dict(dict(r)) for r in rows]
+        return _enrich_signal_batch([dict(r) for r in rows])
 
 
-def _enrich_signal_dict(s: dict) -> dict:
+def _enrich_signal_batch(rows: list) -> list:
+    """Batch-enrich signal rows using a single ML score index load and symbol cache."""
+    if not rows:
+        return []
+    ml_scores_by_ticker: dict[str, dict] = {}
+    if any(r.get("ml_score") is None for r in rows):
+        try:
+            from ml_signal_service import get_all_ml_scores
+            ml_scores_by_ticker = {
+                str(item.get("ticker", "")).strip().upper(): item
+                for item in get_all_ml_scores()
+                if item.get("ticker")
+            }
+        except Exception:
+            ml_scores_by_ticker = {}
+    symbol_cache: dict[str, str] = {}
+    return [
+        _enrich_signal_dict(
+            r,
+            ml_scores_by_ticker=ml_scores_by_ticker,
+            symbol_cache=symbol_cache,
+        )
+        for r in rows
+    ]
+
+
+def _enrich_signal_dict(
+    s: dict,
+    ml_scores_by_ticker: dict[str, dict] | None = None,
+    symbol_cache: dict[str, str] | None = None,
+) -> dict:
     """Enriches a signal dict with company name and point-in-time ML indicator fields."""
     if not s:
         return s
     sym = s.get("symbol", "")
     if not s.get("company_name"):
+        if symbol_cache is not None and sym in symbol_cache:
+            s["company_name"] = symbol_cache[sym]
+        else:
+            try:
+                from ticker_resolver import resolve_symbol
+                info = resolve_symbol(sym)
+                resolved_name = info.get("company_name") or sym
+                s["company_name"] = resolved_name
+                if symbol_cache is not None:
+                    symbol_cache[sym] = resolved_name
+            except Exception:
+                pass
+
+    raw_j = s.get("raw_json")
+    parsed_payload = None
+    if raw_j:
         try:
-            from ticker_resolver import resolve_symbol
-            info = resolve_symbol(sym)
-            s["company_name"] = info.get("company_name") or sym
+            parsed_payload = json.loads(raw_j) if isinstance(raw_j, str) else raw_j
+            if not isinstance(parsed_payload, dict):
+                parsed_payload = None
         except Exception:
-            pass
+            parsed_payload = None
+
     # Enrich ML indicator if missing
     ml_score = s.get("ml_score")
     if ml_score is None:
-        raw_j = s.get("raw_json")
-        if raw_j:
-            try:
-                parsed_payload = json.loads(raw_j) if isinstance(raw_j, str) else raw_j
-                ml_sig = parsed_payload.get("ml_signal")
-                if isinstance(ml_sig, dict):
-                    s["ml_score"] = _to_float(ml_sig.get("score_0_100"))
-                    s["ml_predicted_return"] = _to_float(ml_sig.get("predicted_20d_excess_return"))
-                    s["ml_rank"] = ml_sig.get("rank")
-                    s["ml_universe_size"] = ml_sig.get("universe_size")
-                    s["ml_signal_label"] = ml_sig.get("signal")
-                if parsed_payload.get("ml_signal_assessment"):
-                    s["ml_disposition"] = parsed_payload.get("ml_signal_assessment", {}).get("disposition")
-            except Exception:
-                pass
+        if parsed_payload:
+            ml_sig = parsed_payload.get("ml_signal")
+            if isinstance(ml_sig, dict):
+                s["ml_score"] = _to_float(ml_sig.get("score_0_100"))
+                s["ml_predicted_return"] = _to_float(ml_sig.get("predicted_20d_excess_return"))
+                s["ml_rank"] = ml_sig.get("rank")
+                s["ml_universe_size"] = ml_sig.get("universe_size")
+                s["ml_signal_label"] = ml_sig.get("signal")
+            if parsed_payload.get("ml_signal_assessment"):
+                s["ml_disposition"] = parsed_payload.get("ml_signal_assessment", {}).get("disposition")
         if s.get("ml_score") is None:
             try:
-                from ml_signal_service import get_ml_context
-                ctx = get_ml_context(sym)
+                norm_sym = str(sym or "").strip().upper()
+                base_sym = norm_sym.split(".")[0]
+                ctx = None
+                if ml_scores_by_ticker is not None:
+                    ctx = ml_scores_by_ticker.get(norm_sym) or ml_scores_by_ticker.get(base_sym)
+                else:
+                    from ml_signal_service import get_ml_context
+                    ctx = get_ml_context(sym)
                 if ctx:
                     s["ml_score"] = ctx.get("score_0_100")
                     s["ml_predicted_return"] = ctx.get("predicted_20d_excess_return")
@@ -770,27 +826,13 @@ def _enrich_signal_dict(s: dict) -> dict:
             except Exception:
                 pass
 
-    if "position_sizing" not in s or not s["position_sizing"]:
-        raw_j = s.get("raw_json")
-        if raw_j:
-            try:
-                parsed_payload = json.loads(raw_j) if isinstance(raw_j, str) else raw_j
-                if parsed_payload.get("position_sizing"):
-                    s["position_sizing"] = parsed_payload.get("position_sizing")
-            except Exception:
-                pass
+    if ("position_sizing" not in s or not s["position_sizing"]) and parsed_payload:
+        if parsed_payload.get("position_sizing"):
+            s["position_sizing"] = parsed_payload.get("position_sizing")
 
     # Enrich decision_reasoning from explicit field, raw payload, or reason
     dec_reasoning = s.get("decision_reasoning")
-    raw_j = s.get("raw_json")
-    parsed_payload = None
-    if raw_j:
-        try:
-            parsed_payload = json.loads(raw_j) if isinstance(raw_j, str) else raw_j
-        except Exception:
-            pass
-
-    if not dec_reasoning and parsed_payload and isinstance(parsed_payload, dict):
+    if not dec_reasoning and parsed_payload:
         dec_reasoning = (
             parsed_payload.get("decision_reasoning")
             or parsed_payload.get("decision_rationale")
@@ -828,7 +870,7 @@ def get_signal_history(symbol: str = None, limit: int = 100, db_path=DB_PATH) ->
                 LIMIT ?;
             """, (limit,))
         rows = cursor.fetchall()
-        return [_enrich_signal_dict(dict(r)) for r in rows]
+        return _enrich_signal_batch([dict(r) for r in rows])
 
 
 def get_summary_stats(db_path=DB_PATH, max_age_days: int | None = 7) -> dict:
@@ -888,13 +930,23 @@ def get_summary_stats(db_path=DB_PATH, max_age_days: int | None = 7) -> dict:
 
 def delete_signals_older_than(days: int = 7, db_path=DB_PATH) -> int:
     """
-    Permanently deletes signals older than `days` from the database.
-    Returns the count of deleted records.
+    Permanently deletes signals older than `days` from the database,
+    cleaning up child rows in signal_outcomes and rag_evidence_records first.
+    Returns the count of deleted signal records.
     """
     init_db(db_path)
+    cutoff_modifier = f"-{days} days"
     with get_connection(db_path) as conn:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM signals WHERE timestamp < datetime('now', ?);", (f"-{days} days",))
+        cursor.execute(
+            "DELETE FROM signal_outcomes WHERE signal_id IN (SELECT id FROM signals WHERE timestamp < datetime('now', ?));",
+            (cutoff_modifier,),
+        )
+        cursor.execute(
+            "DELETE FROM rag_evidence_records WHERE signal_id IN (SELECT id FROM signals WHERE timestamp < datetime('now', ?));",
+            (cutoff_modifier,),
+        )
+        cursor.execute("DELETE FROM signals WHERE timestamp < datetime('now', ?);", (cutoff_modifier,))
         deleted_count = cursor.rowcount
         conn.commit()
         return deleted_count
@@ -932,7 +984,7 @@ def update_signal_outcomes(db_path=DB_PATH, min_bars: int = None, force: bool = 
         if not pending:
             return 0
 
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
 
         for row in pending:
             sig_id = row["id"]
@@ -1033,7 +1085,7 @@ def save_portfolio_review(review: dict, portfolio: dict, model_used: str = "gemi
     Returns the new record id.
     """
     init_db(db_path)
-    timestamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    timestamp = _now_str()
 
     with get_connection(db_path) as conn:
         cursor = conn.cursor()

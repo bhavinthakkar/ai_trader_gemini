@@ -233,6 +233,11 @@ class TestEvidenceRecord(unittest.TestCase):
 
         try:
             init_db(db_path)
+            save_results(
+                [{"symbol": "AAPL", "decision": "BUY", "confidence": 0.85, "quant_score": 78.5}],
+                model_used="test_runner",
+                db_path=db_path,
+            )
 
             recs = [
                 EvidenceRecord(

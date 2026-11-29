@@ -1018,6 +1018,15 @@ def generate_html_dashboard(data: List[Dict[str, Any]], fear_greed: str, output_
         </div>
         """)
 
+    buy_chip_html = (
+        f"<button class=\"chip\" data-filter=\"buy\" onclick=\"applyFilter('buy')\">🟢 AI BUYs ({buy_count})</button>"
+        if buy_count > 0 else ""
+    )
+    danelfin_chip_html = (
+        f"<button class=\"chip\" data-filter=\"danelfin\" onclick=\"applyFilter('danelfin')\">⭐ Danelfin AI ({danelfin_count})</button>"
+        if danelfin_count > 0 else ""
+    )
+
     html_content = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1756,8 +1765,8 @@ def generate_html_dashboard(data: List[Dict[str, Any]], fear_greed: str, output_
             <div class="filter-actions">
                 <div class="filter-chips">
                     <button class="chip active" data-filter="all" onclick="applyFilter('all')">All ({len(data)})</button>
-                    {f'<button class="chip" data-filter="buy" onclick="applyFilter(\'buy\')">🟢 AI BUYs ({buy_count})</button>' if buy_count > 0 else ''}
-                    {f'<button class="chip" data-filter="danelfin" onclick="applyFilter(\'danelfin\')">⭐ Danelfin AI ({danelfin_count})</button>' if danelfin_count > 0 else ''}
+                    {buy_chip_html}
+                    {danelfin_chip_html}
                     <button class="chip" data-filter="gainers" onclick="applyFilter('gainers')">📈 Gainers ({gainers_count})</button>
                     <button class="chip" data-filter="decliners" onclick="applyFilter('decliners')">📉 Decliners ({decliners_count})</button>
                     <button class="chip" data-filter="rvol" onclick="applyFilter('rvol')">⚡ Vol Surge ({rvol_count})</button>
@@ -1928,7 +1937,6 @@ def generate_html_dashboard(data: List[Dict[str, Any]], fear_greed: str, output_
         f.write(html_content)
 
     print(f"\n[Dashboard] Standalone HTML dashboard saved successfully to '{output_path}'.")
-    return output_path
     return output_path
 
 

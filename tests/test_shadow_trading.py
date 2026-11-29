@@ -113,7 +113,7 @@ def test_shadow_decision_execution_and_persistence(policy, fresh_quote, sample_p
 
     try:
         db.init_db(db_path=db_path)
-        engine = ShadowTradingEngine(policy=policy)
+        engine = ShadowTradingEngine(policy=policy, kill_switch=OperationalKillSwitch())
 
         features = {"rsi14": 45.0, "ema_alignment": 0.5, "atr_pct": 0.025}
         record = engine.execute_shadow_decision(

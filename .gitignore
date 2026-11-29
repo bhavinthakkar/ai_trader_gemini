@@ -5,6 +5,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 *.db
+*.db-wal
+*.db-shm
 .omo/
 .streamlit_server.pid
 streamlit.log
@@ -16,3 +18,4 @@ logs/
 *.html
 data/.first_boot_done
 eim_config.toml
+.agents/skills/developing-with-streamlit

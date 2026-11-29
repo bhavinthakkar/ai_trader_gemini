@@ -15,9 +15,13 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
-// Auto-detect backend API host from Metro bundler or fallback to Raspberry Pi
+// Auto-detect backend API host from EXPO_PUBLIC_API_URL or Metro bundler, fallback to localhost
 const getAutoApiUrl = () => {
   try {
+    const envUrl = typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_API_URL;
+    if (envUrl && String(envUrl).trim()) {
+      return String(envUrl).trim().replace(/\/+$/, '');
+    }
     const scriptURL = NativeModules?.SourceCode?.scriptURL;
     if (scriptURL) {
       const match = scriptURL.match(/^https?:\/\/([^/:]+)/);
@@ -26,11 +30,15 @@ const getAutoApiUrl = () => {
       }
     }
   } catch (e) {}
-  return 'http://192.168.0.241:8000';
+  return 'http://127.0.0.1:8000';
 };
 
-// Default backend API URL
+// Default backend API URL and optional API key for mutating requests
 const DEFAULT_API_URL = getAutoApiUrl();
+const DEFAULT_API_KEY =
+  typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_API_KEY
+    ? String(process.env.EXPO_PUBLIC_API_KEY).trim()
+    : '';
 
 // Pre-curated Stock / Company Names Map (US & European Dual-Listings)
 const STOCK_NAMES = {
@@ -338,9 +346,21 @@ function getDecisionBadgeStyles(decision) {
 
 export default function App() {
   const [apiUrl, setApiUrl] = useState(DEFAULT_API_URL);
+  const [apiKey, setApiKey] = useState(DEFAULT_API_KEY);
   const [activeTab, setActiveTab] = useState('signals'); // 'signals' | 'deepdive' | 'shadow' | 'movers' | 'history' | 'settings'
   const [refreshing, setRefreshing] = useState(false);
   const [connected, setConnected] = useState(true);
+
+  const buildAuthHeaders = useCallback(
+    (extra = {}) => {
+      const headers = { ...extra };
+      if (apiKey && apiKey.trim()) {
+        headers['X-API-Key'] = apiKey.trim();
+      }
+      return headers;
+    },
+    [apiKey]
+  );
 
   // Signals State
   const [latestSignals, setLatestSignals] = useState([]);
@@ -477,12 +497,15 @@ export default function App() {
     try {
       const res = await fetch(`${apiUrl}/api/execution/kill-switch/trip`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ reason: 'MANUAL_OPERATOR_TRIP', operator: 'MobileApp' }),
       });
       if (res.ok) {
         await loadShadowData();
         Alert.alert('Kill Switch Tripped', 'All new risk entries have been frozen.');
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        Alert.alert('Authorization / Error', errData.detail || 'Failed to trip kill switch.');
       }
     } catch (err) {
       Alert.alert('Error', 'Failed to communicate with execution server.');
@@ -493,10 +516,14 @@ export default function App() {
     try {
       const res = await fetch(`${apiUrl}/api/execution/kill-switch/reset?operator=MobileApp`, {
         method: 'POST',
+        headers: buildAuthHeaders(),
       });
       if (res.ok) {
         await loadShadowData();
         Alert.alert('Kill Switch Reset', 'Trading execution restored to active state.');
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        Alert.alert('Authorization / Error', errData.detail || 'Failed to reset kill switch.');
       }
     } catch (err) {
       Alert.alert('Error', 'Failed to communicate with execution server.');
@@ -571,7 +598,7 @@ export default function App() {
     try {
       const res = await fetch(`${apiUrl}/api/analyze`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           symbol: symbol.trim().toUpperCase(),
           model: 'flint',
@@ -1865,6 +1892,16 @@ export default function App() {
                 placeholderTextColor="#64748B"
                 autoCapitalize="none"
               />
+              <Text style={[styles.settingsLabel, { marginTop: 10 }]}>API Key (X-API-Key for mutating actions)</Text>
+              <TextInput
+                style={styles.searchInput}
+                value={apiKey}
+                onChangeText={setApiKey}
+                placeholder="Optional locally; required on LAN"
+                placeholderTextColor="#64748B"
+                autoCapitalize="none"
+                secureTextEntry
+              />
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 8 }}>
                 {[
                   { label: '🍓 Raspberry Pi', url: 'http://192.168.0.92:8000' },
@@ -1925,10 +1962,17 @@ export default function App() {
                 onPress={async () => {
                   setEvaluatingOutcomes(true);
                   try {
-                    const res = await fetch(`${apiUrl}/api/outcomes/evaluate`, { method: 'POST' });
+                    const res = await fetch(`${apiUrl}/api/outcomes/evaluate`, {
+                      method: 'POST',
+                      headers: buildAuthHeaders(),
+                    });
                     const data = await res.json();
-                    Alert.alert('Evaluation Complete', `Evaluated ${data.evaluated_count} trade outcomes.`);
-                    loadSignalsData();
+                    if (res.ok) {
+                      Alert.alert('Evaluation Complete', `Evaluated ${data.evaluated_count} trade outcomes.`);
+                      loadSignalsData();
+                    } else {
+                      Alert.alert('Error', data.detail || 'Failed to evaluate outcomes.');
+                    }
                   } catch (e) {
                     Alert.alert('Error', 'Failed to evaluate outcomes.');
                   } finally {
@@ -1959,12 +2003,16 @@ export default function App() {
                         try {
                           const res = await fetch(`${apiUrl}/api/signals/purge`, {
                             method: 'DELETE',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
                             body: JSON.stringify({ days: 7 }),
                           });
                           const data = await res.json();
-                          Alert.alert('Purged', data.message);
-                          loadSignalsData();
+                          if (res.ok) {
+                            Alert.alert('Purged', data.message);
+                            loadSignalsData();
+                          } else {
+                            Alert.alert('Error', data.detail || 'Failed to purge signals.');
+                          }
                         } catch (e) {
                           Alert.alert('Error', 'Failed to purge signals.');
                         }
