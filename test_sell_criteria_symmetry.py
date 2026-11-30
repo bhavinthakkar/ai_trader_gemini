@@ -175,11 +175,11 @@ class TestSellCriteriaSymmetry(unittest.TestCase):
         self.assertTrue(any("insufficient liquidity" in r for r in out["key_risks"]))
 
     def test_short_vetoed_under_extreme_volatility(self):
-        """A short is vetoed under extreme market volatility regime (IV >= 70% crisis ceiling)."""
+        """A short is vetoed under extreme market volatility regime (IV > 150% crisis ceiling)."""
         m_data = dict(self.base_m_data)
         gloomberb = {
             "options": {
-                "implied_volatility_pct": 140.0,  # Extreme crisis IV
+                "implied_volatility_pct": 160.0,  # Extreme crisis IV
             }
         }
 

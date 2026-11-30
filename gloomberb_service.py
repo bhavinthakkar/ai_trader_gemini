@@ -631,6 +631,37 @@ class GloomberbService:
         financials["financial_quality"] = fq
         return financials
 
+    @staticmethod
+    def _select_horizon_expiration(expirations, target_dte: int = 20, min_dte: int = 14):
+        """Selects an options expiration aligned with the ~20-day trade horizon instead of 0-7 DTE weeklies."""
+        import datetime
+        today = datetime.date.today()
+        parsed = []
+        for exp_str in expirations:
+            try:
+                exp_dt = datetime.datetime.strptime(str(exp_str)[:10], "%Y-%m-%d").date()
+                dte = (exp_dt - today).days
+                if dte >= 1:
+                    parsed.append((str(exp_str), dte))
+            except Exception:
+                continue
+        if not parsed:
+            return str(expirations[0]), 7
+        eligible = [p for p in parsed if p[1] >= min_dte]
+        if eligible:
+            return min(eligible, key=lambda p: (abs(p[1] - target_dte), p[1]))
+        return max(parsed, key=lambda p: p[1])
+
+    @staticmethod
+    def _classify_iv_regime(iv_pct: float) -> str:
+        if iv_pct < 20.0:
+            return "CALM"
+        if iv_pct <= 40.0:
+            return "NORMAL"
+        if iv_pct <= 150.0:
+            return "ELEVATED"
+        return "EXTREME"
+
     def fetch_options_chain(self, symbol: str) -> dict:
         """Sources Options Chains, Put/Call ratios, and Implied Volatility (IV) metrics natively via Gloomberb CLI."""
         import datetime
@@ -719,6 +750,13 @@ class GloomberbService:
                 if filtered:
                     atm_calls = filtered
 
+            liquid_atm = [
+                c for c in atm_calls
+                if (float(c.get("bid") or 0) > 0 or float(c.get("volume") or 0) > 0 or float(c.get("openInterest") or 0) > 0)
+            ]
+            if liquid_atm:
+                atm_calls = liquid_atm
+
             iv_values = [
                 float(c.get("impliedVolatility")) for c in atm_calls
                 if c.get("impliedVolatility") is not None and 0.01 <= float(c.get("impliedVolatility")) <= 5.0
@@ -729,14 +767,7 @@ class GloomberbService:
                 iv_pct = round(mean_iv * 100.0, 2)
                 options_data["implied_volatility"] = f"{iv_pct:.1f}%"
                 options_data["implied_volatility_pct"] = iv_pct
-                if iv_pct < 20.0:
-                    options_data["volatility_regime"] = "CALM"
-                elif iv_pct <= 40.0:
-                    options_data["volatility_regime"] = "NORMAL"
-                elif iv_pct <= 65.0:
-                    options_data["volatility_regime"] = "ELEVATED"
-                else:
-                    options_data["volatility_regime"] = "EXTREME"
+                options_data["volatility_regime"] = self._classify_iv_regime(iv_pct)
 
             # Compute ATM Straddle & Expected Move
             if underlying_price and calls and puts:
@@ -789,14 +820,9 @@ class GloomberbService:
                     pass
 
             if expirations:
-                options_data["expiration_dates"] = list(expirations[:4])
-                near_exp = expirations[0]
+                options_data["expiration_dates"] = list(expirations[:6])
+                near_exp, dte = self._select_horizon_expiration(expirations, target_dte=20, min_dte=14)
                 options_data["nearest_expiration"] = near_exp
-                try:
-                    exp_dt = datetime.datetime.strptime(near_exp, "%Y-%m-%d").date()
-                    dte = max((exp_dt - datetime.date.today()).days, 1)
-                except Exception:
-                    dte = 7
                 options_data["days_to_expiration"] = dte
 
                 opt_chain = ticker.option_chain(near_exp)
@@ -825,6 +851,15 @@ class GloomberbService:
                         atm_df = calls[(calls['strike'] - stock_price).abs() / stock_price <= 0.075]
                         if not atm_df.empty:
                             df_calls = atm_df
+                    # Prefer active contracts with live bids/volume/OI to avoid stale penny wing IV spikes
+                    liq_mask = None
+                    for col in ("bid", "volume", "openInterest"):
+                        if col in df_calls.columns:
+                            col_cond = df_calls[col].fillna(0) > 0
+                            liq_mask = col_cond if liq_mask is None else (liq_mask | col_cond)
+                    if liq_mask is not None and liq_mask.any():
+                        df_calls = df_calls[liq_mask]
+
                     valid_iv = df_calls['impliedVolatility'].dropna()
                     valid_iv = valid_iv[(valid_iv >= 0.01) & (valid_iv <= 5.0)]
                     if not valid_iv.empty:
@@ -832,14 +867,7 @@ class GloomberbService:
                         iv_pct = round(mean_iv * 100.0, 2)
                         options_data["implied_volatility"] = f"{iv_pct:.1f}%"
                         options_data["implied_volatility_pct"] = iv_pct
-                        if iv_pct < 20.0:
-                            options_data["volatility_regime"] = "CALM"
-                        elif iv_pct <= 40.0:
-                            options_data["volatility_regime"] = "NORMAL"
-                        elif iv_pct <= 65.0:
-                            options_data["volatility_regime"] = "ELEVATED"
-                        else:
-                            options_data["volatility_regime"] = "EXTREME"
+                        options_data["volatility_regime"] = self._classify_iv_regime(iv_pct)
 
                 if stock_price and stock_price > 0 and not calls.empty and not puts.empty:
                     try:

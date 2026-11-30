@@ -315,7 +315,7 @@ class VolatilityEventLiquidityGate:
         t_fraction = horizon_days / 252.0
 
         # Primary source: Options ATM Implied Volatility (if reliable and within crisis bounds)
-        if iv_pct is not None and 5.0 <= iv_pct <= 130.0:
+        if iv_pct is not None and 5.0 <= iv_pct <= 150.0:
             sigma_annual = iv_pct / 100.0
             move_dollars = price * sigma_annual * math.sqrt(t_fraction)
             return round(move_dollars, 2), "OPTIONS_ATM_IMPLIED_VOLATILITY"

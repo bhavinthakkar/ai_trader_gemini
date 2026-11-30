@@ -431,6 +431,29 @@ class TestPositionSizingIntegration(unittest.TestCase):
         self.assertEqual(res_event.metrics.get("earnings_risk_haircut"), 0.50)
         self.assertAlmostEqual(res_event.shares_allowed, res_normal.shares_allowed // 2, delta=2)
 
+    def test_elevated_iv_haircut_reduces_shares(self):
+        """Verifies that elevated IV (> 100%) applies the elevated_iv_sizing_haircut (0.60x)."""
+        policy = get_default_policy()
+        res_normal = calculate_risk_based_position_size(
+            entry_price=100.0,
+            stop_loss=90.0,
+            portfolio_equity=100_000.0,
+            risk_fraction=0.01,
+            iv_pct=45.0,
+            policy=policy,
+        )
+        res_elevated = calculate_risk_based_position_size(
+            entry_price=100.0,
+            stop_loss=90.0,
+            portfolio_equity=100_000.0,
+            risk_fraction=0.01,
+            iv_pct=120.0,
+            policy=policy,
+        )
+        self.assertTrue(res_elevated.metrics.get("elevated_iv_mode"))
+        self.assertEqual(res_elevated.metrics.get("elevated_iv_sizing_haircut"), 0.60)
+        self.assertAlmostEqual(res_elevated.shares_allowed, int(res_normal.shares_allowed * 0.60), delta=2)
+
 
 if __name__ == "__main__":
     unittest.main()

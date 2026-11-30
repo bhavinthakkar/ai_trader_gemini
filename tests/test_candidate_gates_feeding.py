@@ -509,7 +509,7 @@ class TestCandidateFeedingIntoGates:
         assert out["candidate_action"] != "BUY"
 
     def test_candidate_rejected_by_extreme_volatility_regime(self):
-        """When extreme volatility regime is detected (IV > 100%), candidate is rejected by EVENT_RISK."""
+        """When extreme volatility regime is detected (IV > 150%), candidate is rejected by EVENT_RISK."""
         policy = load_policy_config()
         m_data = _make_valid_market_data(
             current_price=100.0,
@@ -517,7 +517,7 @@ class TestCandidateFeedingIntoGates:
             ema50=95.0,
             ema200=90.0,
             change_5d_pct=-4.0,
-            iv_pct=125.0,  # Extreme volatility regime
+            iv_pct=160.0,  # Extreme volatility regime (> 150% crisis ceiling)
             deterministic_5pillar_scores={
                 "composite_quantitative_score": 65.0,
                 "trend": 65.0,
@@ -542,6 +542,45 @@ class TestCandidateFeedingIntoGates:
         assert out["final_decision"] == "HOLD"
         assert StandardGateName.EVENT_RISK in out["gate_results"]["failed_gates"]
         assert StandardReasonCode.VOLATILITY_REGIME in out["gate_results"]["reason_codes"]
+
+    def test_candidate_passes_with_haircut_in_elevated_iv_band(self):
+        """When IV is in (100%, 150%], candidate clears gate with elevated_iv_sizing_haircut applied."""
+        policy = load_policy_config()
+        m_data = _make_valid_market_data(
+            current_price=100.0,
+            ema20=99.5,
+            ema50=95.0,
+            ema200=90.0,
+            change_5d_pct=-4.0,
+            suggested_stop_loss=88.0,
+            suggested_target_price=120.0,
+            iv_pct=125.0,
+            hv_20d=45.0,
+            deterministic_5pillar_scores={
+                "composite_quantitative_score": 65.0,
+                "trend": 65.0,
+                "valuation_history_score": 70.0,
+                "peer_valuation_score": 65.0,
+                "sector": 62.0,
+                "alpha": 60.0,
+            },
+        )
+        data = _make_model_data(decision="HOLD", primary_driver="TECHNICAL_PULLBACK")
+
+        out = normalize_master_trader_json(
+            data=data,
+            symbol="AAPL",
+            m_data=m_data,
+            macro_data={},
+            gloomberb_payload={},
+            policy=policy,
+        )
+
+        assert out["candidate_action"] == "BUY"
+        assert out["final_decision"] == "BUY"
+        sizing_metrics = out["structured_decision"]["metrics"]["position_sizing"]["metrics"]
+        assert sizing_metrics.get("elevated_iv_mode") is True
+        assert sizing_metrics.get("elevated_iv_sizing_haircut") == 0.60
 
     def test_no_setup_qualified_documents_no_setup_origin_and_reason(self):
         """When neither pullback nor catalyst nor composite score qualifies, decision is HOLD with NO_SETUP."""

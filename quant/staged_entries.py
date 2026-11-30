@@ -582,7 +582,11 @@ def evaluate_staged_tranche_addition(
                 evidence=eval_evidence,
             )
 
-    if (iv_pct is not None and iv_pct > 100.0) or is_extreme_volatility:
+    extreme_iv_ceiling = float(getattr(active_policy.volatility, "extreme_iv_ceiling", 150.0))
+    if (
+        (iv_pct is not None and iv_pct > extreme_iv_ceiling)
+        or is_extreme_volatility
+    ) and getattr(active_policy.volatility, "reject_extreme_regime", True):
         return StagedTrancheEvaluation(
             allowed=False,
             tranche_index=tranche_index,

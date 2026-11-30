@@ -11,8 +11,8 @@ from quant.trade_geometry import (
     PriceOrderingStatus,
 )
 
-IV_CRISIS_CEILING = float(os.getenv("IV_CRISIS_CEILING", "130.0"))
-IV_HV_SPREAD_CEILING = float(os.getenv("IV_HV_SPREAD_CEILING", "3.0"))
+IV_CRISIS_CEILING = float(os.getenv("IV_CRISIS_CEILING", "150.0"))
+IV_HV_SPREAD_CEILING = float(os.getenv("IV_HV_SPREAD_CEILING", "4.0"))
 
 class QuantitativeScoringService:
     """
@@ -515,11 +515,21 @@ class QuantitativeScoringService:
         }
 
     @staticmethod
-    def evaluate_volatility_regime(atr, price, implied_volatility=None, historical_volatility=None) -> Dict:
+    def evaluate_volatility_regime(
+        atr,
+        price,
+        implied_volatility=None,
+        historical_volatility=None,
+        extreme_iv_ceiling: Optional[float] = None,
+        iv_hv_spread_ceiling: Optional[float] = None,
+    ) -> Dict:
         """
         Assesses the multi-source volatility regime combining ATR, Implied Volatility (IV),
         and the IV/HV spread.
         """
+        iv_ceiling = float(extreme_iv_ceiling) if extreme_iv_ceiling is not None else IV_CRISIS_CEILING
+        spread_ceiling = float(iv_hv_spread_ceiling) if iv_hv_spread_ceiling is not None else IV_HV_SPREAD_CEILING
+
         p = QuantitativeScoringService._clean_float(price, 0.0)
         atr_v = QuantitativeScoringService._clean_float(atr, 0.0)
         vol_factor = QuantitativeScoringService.compute_vol_factor(atr_v, p)
@@ -535,8 +545,8 @@ class QuantitativeScoringService:
         iv_hv_ratio = round(iv_pct / hv_pct, 2) if (iv_pct is not None and hv_pct is not None and hv_pct > 0.0) else None
 
         extreme_atr = vol_factor < 0.80
-        extreme_iv = iv_pct is not None and iv_pct > IV_CRISIS_CEILING
-        extreme_iv_hv_spread = iv_hv_ratio is not None and iv_hv_ratio > IV_HV_SPREAD_CEILING
+        extreme_iv = iv_pct is not None and iv_pct > iv_ceiling
+        extreme_iv_hv_spread = iv_hv_ratio is not None and iv_hv_ratio > spread_ceiling
 
         is_extreme = extreme_atr or extreme_iv or extreme_iv_hv_spread
 
@@ -544,7 +554,7 @@ class QuantitativeScoringService:
         if extreme_atr:
             reasons.append(f"ATR {atr_pct}% of price (vol factor {vol_factor:.2f}) exceeds normal threshold")
         if extreme_iv:
-            reasons.append(f"implied volatility {iv_pct:.1f}% exceeds {IV_CRISIS_CEILING:.0f}% crisis ceiling")
+            reasons.append(f"implied volatility {iv_pct:.1f}% exceeds {iv_ceiling:.0f}% crisis ceiling")
         if extreme_iv_hv_spread:
             reasons.append(f"IV/HV ratio {iv_hv_ratio:.2f}x (IV {iv_pct:.1f}% vs HV {hv_pct:.1f}%) signals severe tail-risk expansion")
 

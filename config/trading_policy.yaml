@@ -151,6 +151,14 @@ volatility:
   realized_vol_fallback_window: 20
   # Reject entries when market regime is classified as extreme tail-risk volatility
   reject_extreme_regime: true
+  # Crisis ATM Implied Volatility (%) hard-veto ceiling (above this triggers VOLATILITY_REGIME veto)
+  extreme_iv_ceiling: 150.0
+  # Elevated ATM Implied Volatility (%) threshold where sizing haircut applies instead of hard veto
+  elevated_iv_threshold: 100.0
+  # Position sizing risk budget multiplier when IV is in [elevated_iv_threshold, extreme_iv_ceiling]
+  elevated_iv_sizing_haircut: 0.60
+  # Maximum allowed ratio of Implied Volatility to 20-day Historical Volatility before extreme veto
+  max_iv_hv_ratio: 4.0
 
 # =============================================================================
 # 6. DATA QUALITY & FRESHNESS CONTRACTS

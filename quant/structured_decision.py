@@ -1076,9 +1076,10 @@ class StructuredDecisionEngine:
         if cand_dec in ("BUY", "DEEP BUY", "DIP BUY", "SELL"):
             dir_eval = TradeDirection.LONG if cand_dec in ("BUY", "DEEP BUY", "DIP BUY") else TradeDirection.SHORT
 
-            # Check extreme volatility regime
+            # Check extreme volatility regime against policy crisis ceiling
+            extreme_iv_ceiling = float(getattr(self.policy.volatility, "extreme_iv_ceiling", 150.0))
             if (
-                (iv_pct is not None and iv_pct > 100.0)
+                (iv_pct is not None and iv_pct > extreme_iv_ceiling)
                 or is_extreme_volatility
             ) and getattr(self.policy.volatility, "reject_extreme_regime", True):
                 failed_gates.append(StandardGateName.EVENT_RISK)
@@ -1311,6 +1312,7 @@ class StructuredDecisionEngine:
                     avg_dollar_volume_20d=avg_dollar_volume_20d,
                     composite_score=composite_score,
                     days_to_earnings=days_to_earnings,
+                    iv_pct=iv_pct,
                     mandate=mandate,
                     policy=self.policy,
                 )
@@ -1496,6 +1498,7 @@ class StructuredDecisionEngine:
                     atr=atr,
                     avg_dollar_volume_20d=avg_dollar_volume_20d,
                     composite_score=composite_score,
+                    iv_pct=iv_pct,
                     mandate=mandate,
                     policy=self.policy,
                 )

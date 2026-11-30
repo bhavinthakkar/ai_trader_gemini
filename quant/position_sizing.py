@@ -228,6 +228,7 @@ def calculate_risk_based_position_size(
     days_to_ex_dividend: Optional[int] = None,
     days_to_earnings: Optional[int] = None,
     stop_inside_expected_move: bool = False,
+    iv_pct: Optional[float] = None,
     existing_shares: int = 0,
     existing_risk_dollars: float = 0.0,
     open_order_shares: int = 0,
@@ -714,6 +715,14 @@ def calculate_risk_based_position_size(
     if stop_inside_expected_move:
         r = r * 0.70
         base_metrics["stop_noise_dampener_applied"] = 0.70
+
+    # Elevated IV Sizing Haircut: allow mid-high IV entries with reduced position risk budget
+    elevated_iv_threshold = getattr(effective_policy.volatility, "elevated_iv_threshold", 100.0)
+    if iv_pct is not None and float(iv_pct) > float(elevated_iv_threshold):
+        iv_haircut = float(getattr(effective_policy.volatility, "elevated_iv_sizing_haircut", 0.60))
+        r = r * iv_haircut
+        base_metrics["elevated_iv_mode"] = True
+        base_metrics["elevated_iv_sizing_haircut"] = iv_haircut
 
     equity_at_risk_dollars = E * r
 

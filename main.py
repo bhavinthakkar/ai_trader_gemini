@@ -501,7 +501,12 @@ def normalize_master_trader_json(
     # Multi-source Volatility Regime (combining ATR, IV, HV)
     hv_20d = _to_float(m_data.get("hv_20d"), None)
     vol_regime_info = QuantitativeScoringService.evaluate_volatility_regime(
-        atr_v, price_v, implied_volatility=iv_val, historical_volatility=hv_20d
+        atr_v,
+        price_v,
+        implied_volatility=iv_val,
+        historical_volatility=hv_20d,
+        extreme_iv_ceiling=active_policy.volatility.extreme_iv_ceiling,
+        iv_hv_spread_ceiling=active_policy.volatility.max_iv_hv_ratio,
     )
     vol_regime = vol_regime_info.get("vol_regime", "NORMAL")
 
@@ -536,6 +541,11 @@ def normalize_master_trader_json(
         _append_risk(
             f"Extreme volatility regime detected ({'; '.join(vol_regime_info.get('reasons', []))}); "
             f"market pricing severe tail risk."
+        )
+    elif iv_val is not None and float(iv_val) > active_policy.volatility.elevated_iv_threshold:
+        _append_risk(
+            f"Elevated implied volatility ({float(iv_val):.1f}% > {active_policy.volatility.elevated_iv_threshold:.0f}%): "
+            f"position size reduced to {active_policy.volatility.elevated_iv_sizing_haircut * 100:.0f}% via sizing haircut."
         )
     elif vol_regime == "ELEVATED" and vol_regime_info.get("reasons"):
         _append_risk(

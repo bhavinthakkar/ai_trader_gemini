@@ -132,20 +132,28 @@ class QuantitativeExpectedMoveTests(unittest.TestCase):
 class VolatilityRegimeEvaluationTests(unittest.TestCase):
     def test_extreme_iv_ceiling(self):
         res = QuantitativeScoringService.evaluate_volatility_regime(
-            atr=2.0, price=100.0, implied_volatility=135.0
+            atr=2.0, price=100.0, implied_volatility=155.0
         )
         self.assertEqual(res["vol_regime"], "EXTREME")
         self.assertTrue(res["is_extreme"])
         self.assertTrue(any("crisis ceiling" in r for r in res["reasons"]))
 
     def test_extreme_iv_hv_spread(self):
-        # IV = 70%, HV = 20% -> ratio = 3.5x (>3.0x is extreme tail-risk expansion)
+        # IV = 85%, HV = 20% -> ratio = 4.25x (>4.0x is extreme tail-risk expansion)
         res = QuantitativeScoringService.evaluate_volatility_regime(
-            atr=2.0, price=100.0, implied_volatility=70.0, historical_volatility=20.0
+            atr=2.0, price=100.0, implied_volatility=85.0, historical_volatility=20.0
         )
         self.assertEqual(res["vol_regime"], "EXTREME")
         self.assertTrue(res["is_extreme"])
         self.assertTrue(any("severe tail-risk" in r for r in res["reasons"]))
+
+    def test_elevated_iv_band_not_extreme(self):
+        # IV = 120% with 35% HV -> ratio = 3.43x (<=4.0x) and IV <= 150% ceiling -> ELEVATED, not EXTREME
+        res = QuantitativeScoringService.evaluate_volatility_regime(
+            atr=2.0, price=100.0, implied_volatility=120.0, historical_volatility=35.0
+        )
+        self.assertEqual(res["vol_regime"], "ELEVATED")
+        self.assertFalse(res["is_extreme"])
 
     def test_normal_volatility(self):
         res = QuantitativeScoringService.evaluate_volatility_regime(
@@ -209,17 +217,33 @@ class MainBuyGateEnforcementTests(unittest.TestCase):
         self.assertTrue(any("EX_DIVIDEND" in r for r in out["key_risks"]))
 
     def test_buy_gated_when_extreme_iv_volatility_regime(self):
-        # Extreme IV = 140%
+        # Extreme IV = 160% (> 150% crisis ceiling)
         gloomberb = {
             "options": {
-                "implied_volatility": "140.0%",
-                "implied_volatility_pct": 140.0,
+                "implied_volatility": "160.0%",
+                "implied_volatility_pct": 160.0,
             }
         }
         out = run(gloomberb_payload=gloomberb)
         self.assertEqual(out["decision"], "HOLD")
         self.assertEqual(out["no_trade_reason"], "VOLATILITY_REGIME")
         self.assertTrue(any("Extreme volatility" in r for r in out["key_risks"]))
+
+    def test_buy_passes_with_haircut_in_elevated_iv_band(self):
+        # Elevated IV = 120% (in 100%-150% band): clears gate with sizing haircut note
+        gloomberb = {
+            "news": GOOD_CATALYST,
+            "options": {
+                "implied_volatility": "120.0%",
+                "implied_volatility_pct": 120.0,
+                "expected_move": 4.0,
+                "expected_move_pct": 4.0,
+            },
+        }
+        m_data = make_m_data(current_price=100.0, suggested_stop_loss=90.0, suggested_target_price=120.0, hv_20d=45.0)
+        out = run(m_data=m_data, gloomberb_payload=gloomberb)
+        self.assertEqual(out["decision"], "BUY")
+        self.assertTrue(any("sizing haircut" in r for r in out["key_risks"]))
 
     def test_headline_catalyst_cannot_bypass_expected_move_gate(self):
         # Catalyst certificate verified (DIP_BUY) + breaking headline, BUT expected move > stop distance
@@ -313,6 +337,14 @@ class GloomberbServiceOptionMoveUnitTests(unittest.TestCase):
             # ATM call mid is 3.1, ATM put mid is 3.0 -> straddle 6.1 -> expected move ~ 0.85 * 6.1 = 5.18
             self.assertEqual(res["atm_straddle"], 6.1)
             self.assertAlmostEqual(res["expected_move"], 5.18, places=1)
+
+    def test_select_horizon_expiration_avoids_short_weeklies(self):
+        exp_2d = (TODAY + datetime.timedelta(days=2)).isoformat()
+        exp_21d = (TODAY + datetime.timedelta(days=21)).isoformat()
+        exp_45d = (TODAY + datetime.timedelta(days=45)).isoformat()
+        selected, dte = GloomberbService._select_horizon_expiration([exp_2d, exp_21d, exp_45d])
+        self.assertEqual(selected, exp_21d)
+        self.assertEqual(dte, 21)
 
 
 if __name__ == "__main__":
