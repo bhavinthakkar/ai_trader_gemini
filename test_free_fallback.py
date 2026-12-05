@@ -14,7 +14,7 @@ from llm_service import MODEL_REGISTRY, get_model_label, normalize_model_key, qu
 PRIMARY = "openrouter/free"
 FLINT = PRIMARY
 XINGCHEN = PRIMARY
-FALLBACK = "recursive/flint-v1.0:free"
+FALLBACK = "~recursive/flint-latest:free"
 
 
 def _sse(obj):

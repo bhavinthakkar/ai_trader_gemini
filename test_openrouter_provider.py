@@ -47,20 +47,20 @@ class OpenRouterRoutingTests(unittest.TestCase):
             self.assertEqual(normalize_model_key(alias), "openrouter/free")
 
     def test_flint_aliases_resolve_to_flint(self):
-        for alias in ("flint", "flint-v1.0", "recursive/flint-v1.0:free", "recursive", "flint-free"):
+        for alias in ("flint", "flint-latest", "~recursive/flint-latest:free", "recursive/flint-latest:free", "flint-v1.0", "recursive/flint-v1.0:free", "recursive", "flint-free"):
             self.assertEqual(normalize_model_key(alias), "flint")
 
     def test_flint_targets_recursive_flint_model(self):
         config = MODEL_REGISTRY["flint"]
         self.assertEqual(config["provider"], "openrouter")
-        self.assertEqual(config["model"], "recursive/flint-v1.0:free")
-        self.assertIn("Recursive: Flint (free)", get_model_label("flint"))
+        self.assertEqual(config["model"], "~recursive/flint-latest:free")
+        self.assertIn("Recursive: Flint Latest (free)", get_model_label("flint"))
 
     def test_xingchen_targets_model_via_openrouter(self):
         config = MODEL_REGISTRY["xingchen"]
         self.assertEqual(config["provider"], "openrouter")
         self.assertEqual(config["model"], "openrouter/free")
-        self.assertIn("recursive/flint-v1.0:free", config.get("fallbacks", []))
+        self.assertIn("~recursive/flint-latest:free", config.get("fallbacks", []))
 
     def test_bunny_redirects_to_free(self):
         for alias in ("bunny", "space-bunny", "space-bunny-alpha", "SPACE-BUNNY-ALPHA", "sb", "stealth/space-bunny-alpha"):

@@ -111,7 +111,7 @@ class TestFivePillarsMathComponent(unittest.TestCase):
         self.assertIsNotNone(res.score)
         self.assertEqual(res.status, PillarStatus.MEASURED)
         self.assertGreater(res.score, 75.0)
-        self.assertEqual(res.weight, 0.25)
+        self.assertEqual(res.weight, 0.35)
 
     def test_trend_pillar_min_max_inputs(self):
         """Extreme values produce correctly clamped scores in [0.0, 100.0]."""

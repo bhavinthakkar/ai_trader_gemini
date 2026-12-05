@@ -33,8 +33,7 @@ from catalyst_service import (
 )
 from signal_schema import validate_signal_json
 from ticker_resolver import resolve_symbol, get_company_profile
-from ml_signal_service import format_ml_context, get_ml_context
-from quant.composite_score import format_quant_and_ml_context, blend_quant_and_ml_scores
+from quant.composite_score import format_quant_context
 from quant.sector_frameworks import get_sector_temperature
 from danelfin_service import DanelfinService
 from policy_config import TradingPolicy, load_policy_config
@@ -75,7 +74,7 @@ MASTER_TRADER_INSTRUCTION = """
 You are a senior Master Trader & Portfolio Manager.
 
 You receive short-term intelligence collected by specialized sub-agents and quantitative engines:
-1. Quantitative Scoring Engine: Deterministic Quant Score (0-100 across 5 pillars: Trend, Sector, Alpha, Valuation History, Peer Valuation) and 20-Session ML Alpha Score (0-100) blended into the Decision Composite.
+1. Quantitative Scoring Engine: Deterministic Quant Score (0-100 across 5 pillars: Trend, Sector, Alpha, Valuation History, Peer Valuation).
 2. Market Agent: Price action, 5-day velocity, RSI, EMA20/50, ATR, Forward P/E, profit margins.
 3. Institutional Data Agent: SEC EDGAR regulatory filings (Form 4 insider transactions, 10-K/10-Q reports, 8-K material events, 13D/13G/13F institutional ownership).
 4. Macro Data Agent (marco_data): FRED macroeconomic indicators (10Y Treasury Yield, 10Y-2Y yield curve spread, Fed Funds Rate, Unemployment) and CFTC Commitment of Traders (COT) futures positioning (S&P 500, Nasdaq 100, VIX).
@@ -87,7 +86,7 @@ Your Task:
 Synthesize the quantitative scores and insights from all specialized sub-agents to forecast relative performance over the next 20 trading sessions (about one month) and determine a definitive directional recommendation (strictly either BUY or SELL; no HOLD). This recommendation is stored in the database for testing forward accuracy against next month's price.
 
 Rules & Guidelines:
-1. Ground your decision in the Deterministic Quant Score and ML 20-Session Score (Decision Composite).
+1. Ground your decision in the Deterministic Quant Score (5-pillar composite).
 2. Write `decision_reasoning` in clear, plain-English business language that an everyday investor can easily understand and act upon. Keep it concise, practical, and free of dense walls of mathematical jargon.
 3. NEGATIVE CONSTRAINT: DO NOT repeat Federal Reserve policy data, FRED interest rate statistics, or yield curve figures in `decision_reasoning`. That macro rate data is strictly for internal agent reasoning and risk underwriting.
 4. Output strictly either "BUY" or "SELL" for testing workflow accuracy. Do NOT output "HOLD". Even if evidence is balanced, break the tie directionally.
@@ -273,27 +272,10 @@ def normalize_master_trader_json(
     # (model_quant_score / model_pillar_scores) for reference only and never drive the signal.
     deterministic_scores = m_data.get("deterministic_5pillar_scores", {})
     det_quant = deterministic_scores.get("composite_quantitative_score")
-    ml_context = m_data.get("ml_context")
-    model_status = ml_context.get("model_status") if isinstance(ml_context, dict) else None
-    is_in_scope = (
-        model_status == "IN_SCOPE"
-        or (
-            bool(ml_context.get("in_scope", False))
-            and model_status not in ("OUT_OF_SCOPE", "STALE_SCORE", "SCHEMA_MISMATCH", "FILE_NOT_FOUND", "LOOKAHEAD_VIOLATION")
-        )
-    ) if isinstance(ml_context, dict) else False
-
-    ml_score = _to_float(ml_context.get("score_0_100"), None) if (isinstance(ml_context, dict) and is_in_scope) else None
-    if is_in_scope and ml_score is not None and det_quant is not None:
-        configured_weight = _to_float(ml_context.get("ml_weight"), 0.20)
-        ml_weight = configured_weight if (configured_weight is not None and configured_weight > 0.0) else 0.20
-    else:
-        ml_weight = 0.0
-
-    if det_quant is not None and ml_score is not None and ml_weight > 0.0:
-        decision_composite = round((1.0 - ml_weight) * float(det_quant) + ml_weight * ml_score, 2)
-    else:
-        decision_composite = _to_float(det_quant, None)
+    ml_context = None
+    ml_score = None
+    ml_weight = 0.0
+    decision_composite = _to_float(det_quant, None)
     # Never substitute a neutral 50.0 or unverified LLM score when deterministic scoring is absent.
     quant_score = decision_composite
     model_quant_score = _to_float(data.get("quant_score"), None)
@@ -859,7 +841,7 @@ def normalize_master_trader_json(
         pillar_scores=pillar_scores,
         data_completeness=data_completeness,
         market_data_fresh=(price_v > 0 and atr_v > 0),
-        ml_data_fresh=is_in_scope if ml_context else True,
+        ml_data_fresh=True,
         days_to_earnings=days_to_earnings,
         is_event_risk_blackout=bool(event_risk_info.get("is_blackout")),
         days_to_ex_dividend=days_to_ex_div,
@@ -873,7 +855,7 @@ def normalize_master_trader_json(
         drawdown_5d_pct=dd_5d,
         valuation_history_score=pillar_scores.get("valuation_history"),
         is_value_trap=is_value_trap,
-        model_status=model_status or ("IN_SCOPE" if is_in_scope else "OUT_OF_SCOPE"),
+        model_status=None,
         run_id=run_id_val,
         policy=active_policy,
         portfolio_equity=_to_float(m_data.get("portfolio_equity", data.get("portfolio_equity")), None),
@@ -1069,11 +1051,11 @@ def normalize_master_trader_json(
         "no_trade_reason": no_trade_reason,
         "deterministic_data_completeness": deterministic_completeness,
         "model_data_completeness": model_data_completeness,
-        "ml_signal": ml_context,
-        "ml_signal_assessment": data.get("ml_signal_assessment"),
+        "ml_signal": None,
+        "ml_signal_assessment": None,
         "deterministic_quant_score": _to_float(det_quant, None),
-        "ml_score_0_100": ml_score,
-        "ml_weight": ml_weight,
+        "ml_score_0_100": None,
+        "ml_weight": 0.0,
         "combined_quant_score": decision_composite,
         "raw_composite": deterministic_scores.get("raw_composite"),
         "vol_factor": vol_factor,
@@ -1335,7 +1317,11 @@ def main():
         return
 
     known_model_names = {
-        "flint", "flint-v1.0", "recursive/flint-v1.0:free", "recursive", "flint-free",
+        "flint", "flint-latest", "~recursive/flint-latest:free", "recursive/flint-latest:free",
+        "https://openrouter.ai/~recursive/flint-latest:free",
+        "flint-v1.0", "recursive/flint-v1.0:free", "recursive", "flint-free",
+        "liquid/d1.3-ultra", "d1.3-ultra", "d1.3", "liquid-ultra", "liquid",
+        "https://openrouter.ai/liquid/d1.3-ultra",
         "free", "openrouter/free", "openrouter", "auto", "or",
         "xingchen", "xing", "xing4", "xingchen-agi/xing4.0-29b-a4b:free",
         "kimi", "kimi-k3", "nemotron", "ultra", "super",
@@ -1364,7 +1350,7 @@ def main():
     if not raw_ticker:
         print("\nUsage: python main.py [flint] <TICKER> (e.g. python main.py AAPL)")
         print("       python main.py portfolio")
-        print("Model: Recursive: Flint (free) from OpenRouter (recursive/flint-v1.0:free)\n")
+        print("Model: Recursive: Flint Latest (free) from OpenRouter (~recursive/flint-latest:free)\n")
         sys.exit(1)
 
     market = "EU" if args.eu else args.market.upper()
@@ -1447,12 +1433,6 @@ def main():
             # 4. Institutional Multi-Source Data Stream (IR, SEC direct, Earnings calls, Press releases, Reputable news)
             institutional_payload = institutional_service.get_all_institutional_data(symbol)
 
-            # 4.1 ML Context & Quantitative Scoring setup
-            ml_context = get_ml_context(symbol)
-            if isinstance(m_data, dict):
-                m_data = dict(m_data)
-                m_data["ml_context"] = ml_context
-
             # 5. Dense Vector Embedding RAG & Prompt Payload Assembly
             context = rag_service.get_nemotron_payload(
                 gloomberb_payload,
@@ -1468,6 +1448,7 @@ def main():
             deterministic_scores = quant_service.compute_5pillar_scores(m_data, gloomberb_payload, sector_bench)
 
             if isinstance(m_data, dict):
+                m_data = dict(m_data)
                 m_data["deterministic_5pillar_scores"] = deterministic_scores
                 # Deterministic data completeness: computed from live provider availability once.
                 # The LLM's own claim (model_data_completeness) is stored separately and never authoritative.
@@ -1475,10 +1456,9 @@ def main():
                     m_data, macro_data, gloomberb_payload, institutional_payload
                 )
 
-            # 5.1 Inject authoritatively formatted Quantitative Intelligence (Deterministic Quant Score + ML 20-Session Score + Blended Composite)
-            context["user_prompt"] += format_quant_and_ml_context(
+            # 5.1 Inject authoritatively formatted Quantitative Intelligence (Deterministic 5-Pillar Quant Score)
+            context["user_prompt"] += format_quant_context(
                 deterministic_scores=deterministic_scores,
-                ml_context=ml_context,
                 m_data=m_data,
                 symbol=symbol,
             )
@@ -1517,7 +1497,7 @@ def main():
                 if res_obj:
                     validated, errors = validate_signal_json(
                         res_obj,
-                        require_ml_assessment=bool(ml_context and ml_context.get("in_scope", True)),
+                        require_ml_assessment=False,
                         required_horizon_sessions=20,
                         require_forecast_20d=True,
                         expected_ticker=symbol,
@@ -1528,7 +1508,6 @@ def main():
                     # One constrained corrective retry on strict schema violations.
                     if errors:
                         print(f"[{model_label}] Schema validation failed for {symbol}; issuing one corrective retry...")
-                        ml_req_str = "- ml_signal_assessment: object with 'disposition' ('SUPPORTIVE', 'CONFLICTING', or 'NEUTRAL') and 'reason' (explanation string)\n" if (ml_context and ml_context.get("in_scope", True)) else ""
                         retry_prompt = (
                             f"{context['user_prompt']}\n\n"
                             "=== SCHEMA VALIDATION FAILED -- RESUBMIT ONLY THE FIXED JSON ===\n"
@@ -1552,7 +1531,6 @@ def main():
                             "- bear_case: list of strings\n"
                             "- key_risks: list of strings\n"
                             "- missing_information: list of strings\n"
-                            f"{ml_req_str}"
                             "Do not include unauthorized broker execution commands.\n"
                             f"Violations to correct:\n- " + "\n- ".join(errors) + "\n"
                         )
@@ -1573,7 +1551,7 @@ def main():
                         if retry_obj:
                             validated, errors = validate_signal_json(
                                 retry_obj,
-                                require_ml_assessment=bool(ml_context and ml_context.get("in_scope", True)),
+                                require_ml_assessment=False,
                                 required_horizon_sessions=20,
                                 require_forecast_20d=True,
                                 expected_ticker=symbol,

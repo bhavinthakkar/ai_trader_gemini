@@ -35,7 +35,7 @@ def track_input(name: str, value: Any, is_valid: Optional[bool] = None, timestam
 
 def calculate_trend_pillar(technical_data: Optional[Dict[str, Any]]) -> PillarResult:
     """
-    Evaluates Historical Trend Pillar (Base Weight: 25%):
+    Evaluates Historical Trend Pillar (Base Weight: 35%):
     - Inputs: current_price, ema20, ema50, ema200, rsi14, change_5d_pct, atr
     - Combines EMA structural alignment (60%) and RSI momentum velocity (40%).
     """
@@ -67,7 +67,7 @@ def calculate_trend_pillar(technical_data: Optional[Dict[str, Any]]) -> PillarRe
             score=None,
             status=PillarStatus.UNAVAILABLE,
             inputs=tracking,
-            weight=0.25,
+            weight=0.35,
             description="Insufficient price and technical indicator data",
         )
 
@@ -89,7 +89,7 @@ def calculate_trend_pillar(technical_data: Optional[Dict[str, Any]]) -> PillarRe
         score=clamp(final_score),
         status=status,
         inputs=tracking,
-        weight=0.25,
+        weight=0.35,
         description=f"EMA: {ema_desc} ({ema_score:.1f}) | RSI: {rsi_desc} ({rsi_score:.1f})",
     )
 
@@ -99,7 +99,7 @@ def calculate_sector_pillar(
     sector_bench: Optional[Dict[str, Any]],
 ) -> PillarResult:
     """
-    Evaluates Sector Relative Performance Pillar (Base Weight: 20%):
+    Evaluates Sector Relative Performance Pillar (Base Weight: 30%):
     - Inputs: stock trailing returns (5d, 20d, 60d), sector ETF benchmark returns.
     - Logistic mapping centred at 50.0.
     """
@@ -141,7 +141,7 @@ def calculate_sector_pillar(
             score=None,
             status=PillarStatus.UNAVAILABLE,
             inputs=tracking,
-            weight=0.20,
+            weight=0.30,
             description="Sector benchmark or stock return data unavailable",
         )
 
@@ -153,14 +153,14 @@ def calculate_sector_pillar(
         score=clamp(score),
         status=status,
         inputs=tracking,
-        weight=0.20,
+        weight=0.30,
         description=f"Sector Excess ({sec_sym or 'ETF'}): {excess*100:+.2f}% -> Score {score:.1f}",
     )
 
 
 def calculate_alpha_pillar(technical_data: Optional[Dict[str, Any]]) -> PillarResult:
     """
-    Evaluates Market Alpha vs. SPY Pillar (Base Weight: 20%):
+    Evaluates Market Alpha vs. SPY Pillar (Base Weight: 15%):
     - Inputs: relative_alpha_5d, relative_alpha_20d, beta_60d.
     - Standard normal CDF scaling centred at 50.0.
     """
@@ -195,7 +195,7 @@ def calculate_alpha_pillar(technical_data: Optional[Dict[str, Any]]) -> PillarRe
             score=None,
             status=PillarStatus.UNAVAILABLE,
             inputs=tracking,
-            weight=0.20,
+            weight=0.15,
             description="Market benchmark (SPY) relative performance unavailable",
         )
 
@@ -208,14 +208,14 @@ def calculate_alpha_pillar(technical_data: Optional[Dict[str, Any]]) -> PillarRe
         score=clamp(score),
         status=status,
         inputs=tracking,
-        weight=0.20,
+        weight=0.15,
         description=f"Market Alpha vs SPY: {alpha_metric*100:+.2f}% -> Score {score:.1f}",
     )
 
 
 def calculate_valuation_history_pillar(gloomberb_payload: Optional[Dict[str, Any]]) -> PillarResult:
     """
-    Evaluates Valuation vs History Pillar (Base Weight: 15%):
+    Evaluates Valuation vs History Pillar (Base Weight: 10%):
     - Inputs: historical yield distributions, forward/trailing P/E expansion, revenue growth.
     - Yield Space calculations avoid divide-by-zero on negative earnings.
     """
@@ -245,7 +245,7 @@ def calculate_valuation_history_pillar(gloomberb_payload: Optional[Dict[str, Any
             score=None,
             status=PillarStatus.UNAVAILABLE,
             inputs=tracking,
-            weight=0.15,
+            weight=0.10,
             description="Historical valuation multiples unavailable",
         )
 
@@ -277,14 +277,14 @@ def calculate_valuation_history_pillar(gloomberb_payload: Optional[Dict[str, Any
         score=clamp(score),
         status=status,
         inputs=tracking,
-        weight=0.15,
+        weight=0.10,
         description=f"Valuation History: Score {score:.1f}",
     )
 
 
 def calculate_peer_valuation_pillar(gloomberb_payload: Optional[Dict[str, Any]]) -> PillarResult:
     """
-    Evaluates Valuation vs Direct Peers Pillar (Base Weight: 20%):
+    Evaluates Valuation vs Direct Peers Pillar (Base Weight: 10%):
     - Inputs: stock forward_pe, stock ev_to_ebitda, peer benchmarks.
     - Yield Space robust z-scores prevent non-positive EBITDA / negative P/E singularities.
     """
@@ -317,7 +317,7 @@ def calculate_peer_valuation_pillar(gloomberb_payload: Optional[Dict[str, Any]])
             score=None,
             status=PillarStatus.UNAVAILABLE,
             inputs=tracking,
-            weight=0.20,
+            weight=0.10,
             description="Peer valuation benchmarks unavailable",
         )
 
@@ -345,6 +345,6 @@ def calculate_peer_valuation_pillar(gloomberb_payload: Optional[Dict[str, Any]])
         score=clamp(score),
         status=status,
         inputs=tracking,
-        weight=0.20,
+        weight=0.10,
         description=f"Peer Yield z-score: {avg_z:+.2f} -> Score {score:.1f}",
     )

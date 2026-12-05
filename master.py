@@ -51,7 +51,11 @@ MAIN_SCRIPT = os.path.join(BASE_DIR, "main.py")
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "trader.db")
 
 VALID_MODELS = [
-    "flint", "flint-v1.0", "recursive", "recursive/flint-v1.0:free", "flint-free",
+    "flint", "flint-latest", "~recursive/flint-latest:free", "recursive/flint-latest:free",
+    "https://openrouter.ai/~recursive/flint-latest:free",
+    "flint-v1.0", "recursive", "recursive/flint-v1.0:free", "flint-free",
+    "liquid/d1.3-ultra", "d1.3-ultra", "d1.3", "liquid-ultra", "liquid",
+    "https://openrouter.ai/liquid/d1.3-ultra",
     "openrouter", "openrouter/free", "free",
     "xingchen", "xing", "xing4", "xingchen-agi/xing4.0-29b-a4b:free",
     "ling", "ling-3.1", "ling-flash", "ling-3.1-flash", "inclusionai", "inclusionai/ling-3.1-flash",

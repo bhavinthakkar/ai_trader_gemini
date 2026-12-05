@@ -54,6 +54,7 @@ from quant.composite_score import (
     compute_deterministic_composite,
     blend_quant_and_ml_scores,
     format_quant_and_ml_context,
+    format_quant_context,
 )
 from quant.build_training_table import (
     FROZEN_16_FACTORS,
@@ -258,6 +259,7 @@ __all__ = [
     "compute_deterministic_composite",
     "blend_quant_and_ml_scores",
     "format_quant_and_ml_context",
+    "format_quant_context",
     "FROZEN_16_FACTORS",
     "FEATURE_ALIASES",
     "FACTOR_SPECIFICATIONS",

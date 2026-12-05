@@ -27,11 +27,11 @@ from quant.normalization import clamp
 
 
 BASE_WEIGHTS: Dict[str, float] = {
-    "trend": 0.25,
-    "sector": 0.20,
-    "alpha": 0.20,
-    "valuation_history": 0.15,
-    "peer_valuation": 0.20,
+    "trend": 0.35,
+    "sector": 0.30,
+    "alpha": 0.15,
+    "valuation_history": 0.10,
+    "peer_valuation": 0.10,
 }
 
 MIN_REQUIRED_PILLARS: int = 3
@@ -322,11 +322,11 @@ Target Ticker: {sym}
 1. DETERMINISTIC QUANT SCORE: {det_quant_str} / 100
    • Volatility-Dampened Score: {det_quant_str} / 100 (Raw: {raw_comp_str}, Vol Factor: {vol_factor:.2f}, ATR%: {atr_pct_str})
    • Quantitative 5-Pillar Score Breakdown:
-     - Historical Trend (25% weight):          {trend_str} / 100
-     - Sector Relative Strength (20% weight):  {sector_str} / 100
-     - Relative Market Alpha (20% weight):     {alpha_str} / 100
-     - Valuation History (15% weight):         {val_hist_str} / 100
-     - Peer Valuation (20% weight):            {peer_val_str} / 100
+     - Historical Trend (35% weight):          {trend_str} / 100
+     - Sector Relative Strength (30% weight):  {sector_str} / 100
+     - Relative Market Alpha (15% weight):     {alpha_str} / 100
+     - Valuation History (10% weight):         {val_hist_str} / 100
+     - Peer Valuation (10% weight):            {peer_val_str} / 100
    • Financial Quality: {fq_str} / 100 (Value-Trap Guard: {vt_status})
 
 {ml_section}
@@ -339,6 +339,74 @@ QUANTITATIVE SUMMARY FOR MASTER TRADER:
 - ML 20-Session Predictive Score: {_fmt_score(eff_ml_score)} / 100
 - Blended Decision Composite: {comp_str} / 100
 Weigh these quantitative scores alongside all qualitative evidence, chart structure, news, SEC filings, macro yields, and risk parameters to determine your final recommendation and 20-session outlook.
+"""
+
+
+def format_quant_context(
+    deterministic_scores: Optional[Dict[str, Any]],
+    m_data: Optional[Dict[str, Any]] = None,
+    symbol: Optional[str] = None,
+) -> str:
+    """
+    Formats the pure Deterministic Quantitative Intelligence context (5-pillar breakdown,
+    financial quality, and value-trap guard) for LLM prompt assembly without ML score blending.
+    """
+    sym = symbol or (m_data.get("symbol") if isinstance(m_data, dict) else "TARGET")
+    det_scores = deterministic_scores or {}
+
+    det_quant = det_scores.get("composite_quantitative_score")
+    raw_comp = det_scores.get("raw_composite")
+    vol_factor = det_scores.get("vol_factor", 1.0)
+
+    price_v = float(m_data.get("current_price", 0.0)) if isinstance(m_data, dict) and m_data.get("current_price") else 0.0
+    atr_v = float(m_data.get("atr", 0.0)) if isinstance(m_data, dict) and m_data.get("atr") else 0.0
+    atr_pct_str = f"{(atr_v / price_v * 100.0):.2f}%" if (price_v > 0 and atr_v > 0) else "N/A"
+
+    def _fmt_score(val):
+        if val is None:
+            return "N/A"
+        try:
+            return f"{float(val):.2f}"
+        except (ValueError, TypeError):
+            return str(val)
+
+    det_quant_str = _fmt_score(det_quant)
+    raw_comp_str = _fmt_score(raw_comp)
+    trend_str = _fmt_score(det_scores.get("trend_score"))
+    sector_str = _fmt_score(det_scores.get("sector_relative_score"))
+    alpha_str = _fmt_score(det_scores.get("market_alpha_score"))
+    val_hist_str = _fmt_score(det_scores.get("valuation_history_score"))
+    peer_val_str = _fmt_score(det_scores.get("peer_valuation_score"))
+
+    fq_score = det_scores.get("financial_quality_score")
+    fq_str = _fmt_score(fq_score)
+    is_vt = bool(det_scores.get("is_value_trap", False))
+    vt_reasons = det_scores.get("value_trap_reasons", [])
+    if is_vt:
+        vt_status = f"FLAGGED VALUE TRAP ({'; '.join(vt_reasons) if vt_reasons else 'poor solvency/cash burn'})"
+    else:
+        vt_status = "CLEAR (is_value_trap = false)"
+
+    comp_str = det_quant_str if det_quant is not None else "None (INSUFFICIENT_PILLARS)"
+
+    return f"""
+
+================ DETERMINISTIC QUANTITATIVE SCORE ================
+Target Ticker: {sym}
+
+1. DETERMINISTIC QUANT SCORE: {det_quant_str} / 100
+   • Volatility-Dampened Score: {det_quant_str} / 100 (Raw: {raw_comp_str}, Vol Factor: {vol_factor:.2f}, ATR%: {atr_pct_str})
+   • Quantitative 5-Pillar Score Breakdown:
+     - Historical Trend (35% weight):          {trend_str} / 100
+     - Sector Relative Strength (30% weight):  {sector_str} / 100
+     - Relative Market Alpha (15% weight):     {alpha_str} / 100
+     - Valuation History (10% weight):         {val_hist_str} / 100
+     - Peer Valuation (10% weight):            {peer_val_str} / 100
+   • Financial Quality: {fq_str} / 100 (Value-Trap Guard: {vt_status})
+
+QUANTITATIVE SUMMARY FOR MASTER TRADER:
+- Deterministic Quant Score: {comp_str} / 100
+Weigh this quantitative score alongside all qualitative evidence, chart structure, news, SEC filings, macro yields, and risk parameters to determine your final recommendation and 20-session outlook.
 """
 
 

@@ -39,12 +39,12 @@ class TestMissingData(unittest.TestCase):
         self.assertEqual(res.no_trade_reason, "INSUFFICIENT_EVIDENCE")
 
     def test_dynamic_weight_renormalization_three_pillars(self):
-        # 3 pillars available: Trend (0.25), Sector (0.20), Alpha (0.20)
-        # Base weight sum = 0.65
+        # 3 pillars available: Trend (0.35), Sector (0.30), Alpha (0.15)
+        # Base weight sum = 0.80
         # Expected re-normalized weights:
-        # Trend: 0.25 / 0.65 = 0.3846
-        # Sector: 0.20 / 0.65 = 0.3077
-        # Alpha: 0.20 / 0.65 = 0.3077
+        # Trend: 0.35 / 0.80 = 0.4375
+        # Sector: 0.30 / 0.80 = 0.3750
+        # Alpha: 0.15 / 0.80 = 0.1875
         tech = {
             "current_price": 100.0,
             "ema20": 95.0,
@@ -67,13 +67,13 @@ class TestMissingData(unittest.TestCase):
         self.assertNotIn("peer_valuation", weights)
 
         self.assertAlmostEqual(sum(weights.values()), 1.0, places=2)
-        self.assertAlmostEqual(weights["trend"], 0.25 / 0.65, places=3)
-        self.assertAlmostEqual(weights["sector"], 0.20 / 0.65, places=3)
-        self.assertAlmostEqual(weights["alpha"], 0.20 / 0.65, places=3)
+        self.assertAlmostEqual(weights["trend"], 0.35 / 0.80, places=3)
+        self.assertAlmostEqual(weights["sector"], 0.30 / 0.80, places=3)
+        self.assertAlmostEqual(weights["alpha"], 0.15 / 0.80, places=3)
 
     def test_dynamic_weight_renormalization_four_pillars(self):
-        # 4 pillars available: Trend (0.25), Sector (0.20), Alpha (0.20), Peer Valuation (0.20)
-        # Base weight sum = 0.85
+        # 4 pillars available: Trend (0.35), Sector (0.30), Alpha (0.15), Peer Valuation (0.10)
+        # Base weight sum = 0.90
         tech = {
             "current_price": 100.0,
             "ema20": 95.0,
@@ -92,7 +92,7 @@ class TestMissingData(unittest.TestCase):
         self.assertTrue(res.is_tradeable)
         weights = res.active_weights
         self.assertAlmostEqual(sum(weights.values()), 1.0, places=2)
-        self.assertAlmostEqual(weights["trend"], 0.25 / 0.85, places=3)
+        self.assertAlmostEqual(weights["trend"], 0.35 / 0.90, places=3)
 
 
 if __name__ == "__main__":

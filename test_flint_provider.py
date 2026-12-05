@@ -35,7 +35,18 @@ def mock_openrouter_stream_response(chunks, reasoning=(), status=200, text=""):
 
 class FlintRoutingTests(unittest.TestCase):
     def test_flint_aliases_resolve_to_flint(self):
-        for alias in ("flint", "flint-v1.0", "recursive/flint-v1.0:free", "recursive", "flint-free", "default"):
+        for alias in (
+            "flint",
+            "flint-latest",
+            "~recursive/flint-latest:free",
+            "recursive/flint-latest:free",
+            "https://openrouter.ai/~recursive/flint-latest:free",
+            "flint-v1.0",
+            "recursive/flint-v1.0:free",
+            "recursive",
+            "flint-free",
+            "default",
+        ):
             self.assertEqual(normalize_model_key(alias), "flint")
 
     def test_legacy_claude_aliases_redirect_to_flint(self):
@@ -49,8 +60,8 @@ class FlintRoutingTests(unittest.TestCase):
     def test_flint_registry_config(self):
         config = MODEL_REGISTRY["flint"]
         self.assertEqual(config["provider"], "openrouter")
-        self.assertEqual(config["model"], "recursive/flint-v1.0:free")
-        self.assertIn("Recursive: Flint (free)", config["label"])
+        self.assertEqual(config["model"], "~recursive/flint-latest:free")
+        self.assertIn("Recursive: Flint Latest (free)", config["label"])
         self.assertIn("openrouter/free", config.get("fallbacks", []))
 
     def test_claude_not_in_registry(self):
@@ -58,8 +69,8 @@ class FlintRoutingTests(unittest.TestCase):
             self.assertNotIn(key, MODEL_REGISTRY)
 
     def test_flint_label(self):
-        self.assertIn("Recursive: Flint (free)", get_model_label("flint"))
-        self.assertIn("recursive/flint-v1.0:free", get_model_label(""))
+        self.assertIn("Recursive: Flint Latest (free)", get_model_label("flint"))
+        self.assertIn("~recursive/flint-latest:free", get_model_label(""))
 
 
 @patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-openrouter-key"}, clear=False)
@@ -80,7 +91,7 @@ class FlintExecutionTests(unittest.TestCase):
 
         self.assertEqual(recorded["url"], "https://openrouter.ai/api/v1/chat/completions")
         self.assertEqual(recorded["headers"]["Authorization"], "Bearer test-openrouter-key")
-        self.assertEqual(recorded["payload"]["model"], "recursive/flint-v1.0:free")
+        self.assertEqual(recorded["payload"]["model"], "~recursive/flint-latest:free")
         self.assertEqual(recorded["payload"]["messages"][0]["content"], "System prompt")
         self.assertEqual(recorded["payload"]["messages"][1]["content"], "User prompt")
         self.assertEqual(recorded["payload"]["response_format"], {"type": "json_object"})
@@ -96,7 +107,7 @@ class FlintExecutionTests(unittest.TestCase):
         with patch("llm_service.requests.post", side_effect=responder):
             out = query_llm("System", "User")
 
-        self.assertEqual(recorded["payload"]["model"], "recursive/flint-v1.0:free")
+        self.assertEqual(recorded["payload"]["model"], "~recursive/flint-latest:free")
         self.assertIn("BUY", out)
 
     def test_missing_openrouter_api_key_raises_value_error(self):
@@ -110,7 +121,7 @@ class FlintExecutionTests(unittest.TestCase):
 
         def responder(url, headers=None, json=None, timeout=None, stream=None):
             calls.append(json["model"])
-            if json["model"] == "recursive/flint-v1.0:free":
+            if json["model"] == "~recursive/flint-latest:free":
                 limited = Mock()
                 limited.status_code = 429
                 limited.text = "Rate limit reached"
@@ -120,7 +131,7 @@ class FlintExecutionTests(unittest.TestCase):
         with patch("llm_service.requests.post", side_effect=responder), patch("llm_service.time.sleep"):
             out = query_llm("Sys", "User", model_choice="flint")
 
-        self.assertIn("recursive/flint-v1.0:free", calls)
+        self.assertIn("~recursive/flint-latest:free", calls)
         self.assertIn("openrouter/free", calls)
         self.assertIn("HOLD", out)
 

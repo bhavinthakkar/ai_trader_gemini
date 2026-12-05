@@ -87,7 +87,6 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # Quantitative 5-Pillar Scoring Engine
 from quantitative_scoring_service import QuantitativeScoringService
-from quant.composite_score import blend_quant_and_ml_scores
 from quant.sector_frameworks import (
     format_sector_system_prompt_overlay,
     normalize_sector_name,
@@ -226,16 +225,13 @@ You are provided with a high-conviction market analysis payload assembled via Me
 1. STRUCTURED MARKET & QUANTITATIVE DATA:
    - Price, RSI14, EMA20, EMA50, ATR volatility parameters.
    - Forward P/E, Trailing P/E, P/S, EV/EBITDA, P/FCF.
-   - Deterministic 5-Pillar Scores: Trend (25%), Sector (20%), Market Alpha (20%), Valuation History (15%), Peer Valuation (20%), and Weighted Composite Score (0-100).
-   - Deterministic Quant Score (0-100) and 20-Session ML Alpha Score (0-100), combined into the Blended Decision Composite.
-2. CATEGORIZED RETRIEVED EVIDENCE (RAG): Qualitative text passages retrieved across 6 explicit sub-questions (Material Events, Bullish Drivers, Bearish Risks, Guidance Changes, Valuation Concerns, Macro Risks).
+   - Deterministic 5-Pillar Scores: Trend (35%), Sector (30%), Market Alpha (15%), Valuation History (10%), Peer Valuation (10%), and Weighted Composite Score (0-100).
+2. CATEGORIZED RETRIEVED EVIDENCE (RAG): Qualitative text passages retrieved across 7 explicit sub-questions (Material Events, Sector & Industry News Catalysts, Short-Term Drivers, Guidance Changes, Historical Execution, Valuation Concerns, Macro Cycles).
 
 QUANTITATIVE SCORE INTELLIGENCE:
-- Synthesize all provided score values:
-  - Deterministic Quant Score (0-100) measures 5-pillar quantitative strength across Trend, Sector Relative Strength, Market Alpha, Valuation History, and Peer Valuation, adjusted for volatility and financial quality.
-  - 20-Session ML Alpha Score (0-100) measures machine learning cross-sectional predictive alpha over the next 20 sessions (with percentile rank and predicted excess return).
-  - Blended Decision Composite (0-100) represents the weighted combination of the Deterministic Quant Score and ML Alpha Score.
-- The reported scores reflect objective quantitative alignment. Weigh these quantitative scores alongside qualitative RAG evidence, news catalysts, and risk factors when forming your decision.
+- Synthesize the provided score values:
+  - Deterministic Quant Score (0-100) measures 5-pillar quantitative strength prioritizing short-term Trend (35%), Sector Relative Strength (30%), and Market Alpha (15%) over Valuation History (10%) and Peer Valuation (10%), adjusted for volatility and financial quality.
+- For the 20-session trading horizon, place primary weight on sector-wide news catalysts, peer/industry demand trends, and short-term price/sector momentum over static valuation multiples. Weigh these quantitative scores alongside qualitative RAG evidence, sector news, and risk factors when forming your decision.
 
 REWARD:RISK & SETUP GEOMETRY:
 - The setup_geometry block reports the trade's reward_risk_ratio computed from channel-anchored levels: structural_stop = min(price - 1.5*ATR, 20d low - 0.5*ATR) and structural_target = min(price + 2.5*ATR, 20d high + 0.5*ATR), plus the breakeven_win_rate = 1/(1+RR).
@@ -303,7 +299,7 @@ INVESTMENT-COMMITTEE BULL VS. BEAR ANALYSIS:
 - Keep facts, estimates, and assumptions distinct. Absence of a source is missing information, not a bullish or bearish fact.
 
 VALUATION UNDERWRITING:
-- Use the valuation measures appropriate to the company and industry (for example forward P/E, EV/EBITDA, P/S, P/FCF, FCF yield, return on capital, and growth-adjusted multiples). Compare against supplied historical ranges and direct peers; never invent a historical range or peer comparison that is absent from the payload.
+- Use the valuation measures appropriate to the company and industry (for example forward P/E, EV/EBITDA, P/S, P/FCF, FCF yield, return on capital, and growth-adjusted multiples). Compare against supplied historical ranges and direct same-industry peers; never invent a historical range or peer comparison that is absent from the payload, and never treat unrelated-industry companies as comparable valuation peers. If direct peer benchmarks are missing or not comparable in business model/cyclicality, explicitly state that peer comparison is unavailable rather than claiming a discount or premium.
 - Explain the revenue growth, earnings growth, margin, free-cash-flow, and return profile currently implied by the market valuation. Clearly separate valuation facts from the assumptions required for that interpretation.
 - State the conditions under which the stock would look undervalued, fairly valued, or overvalued over the stated horizon. These are conditional scenarios, not price targets or guarantees.
 
@@ -330,14 +326,13 @@ Output MUST be a valid JSON object matching the requested schema.
 === STRICT OUTPUT CONTRACT ===
 - buy_score / hold_score / sell_score must each be a number in [0,1] and must SUM to approximately 1.0 (within 0.05) -- a BUY requires buy_score to actually be the probability mass.
 - data_completeness is computed DETERMINISTICALLY by the system from live provider availability; your estimate is recorded for reference only and never governs the signal. Report it honestly; inflating it changes nothing.
-- When a fresh 20-session ML score is supplied, it reflects an ordinal cross-sectional relative rank within the active peer group (50 = cohort median, 80 = top quintile). It does not represent an expected return percentage or win probability. Directional eligibility is strictly governed by the deterministic quantitative engine where 50 represents directional neutrality.
-- Forecast the stock's relative performance over the next 20 trading sessions (about one month). Return forecast_20d as OUTPERFORM, MARKET_LIKE, or UNDERPERFORM, with confidence and concise evidence. Compare this forecast directly with the ML score when available; explain disagreement.
+- Directional eligibility is strictly governed by the deterministic quantitative engine where 50 represents directional neutrality.
+- Forecast the stock's relative performance over the next 20 trading sessions (about one month). Return forecast_20d as OUTPERFORM, MARKET_LIKE, or UNDERPERFORM, with confidence and concise evidence.
 - decision is an actionable forward-looking recommendation: strictly either BUY or SELL. HOLD is strictly prohibited because this workflow tests directional accuracy over the next 20 trading sessions (~1 month).
   * BUY: Positive directional expectancy over the forward 20 sessions (expected to appreciate / outperform). Allocate majority probability mass to buy_score (buy_score > 0.50, sell_score < 0.50, hold_score = 0.0).
   * SELL: Negative directional expectancy over the forward 20 sessions (expected to decline / underperform or face asymmetric downside risk). Allocate majority probability mass to sell_score (sell_score > 0.50, buy_score < 0.50, hold_score = 0.0).
   Even if evidence is balanced or neutral, break the tie and take a definitive directional side (BUY or SELL) for testing accuracy against next month's price.
 - If days_to_earnings <= 3, factor event gap risk into your recommendation and confidence, but still provide a definitive BUY or SELL call.
-- When an ML score is supplied, include ml_signal_assessment with a SUPPORTIVE, CONFLICTING, or NEUTRAL disposition and a concise reason.
 - You MUST provide an explicit `decision_reasoning` field written in simple, clear, plain-English business language that any investor can easily understand. Structure it with clear, concise takeaways (Executive Thesis, Core Catalysts, Key Risks). DO NOT repeat Fed policy data, FRED yield curve spreads, or interest rate numbers here (keep them strictly for internal agent reasoning).
 - The system may issue an explicit no_trade_reason code on a forced downgrade: INSUFFICIENT_EVIDENCE, EARNINGS_BLACKOUT, LOW_LIQUIDITY, RR_TOO_LOW, SCHEMA_INVALID.
 - Output must parse as valid JSON with exactly the keys above; schema violations trigger an automatic corrective retry.
@@ -356,7 +351,6 @@ Schema:
   "horizon_sessions": 20,
   "quant_score": 64.8,
   "forecast_20d": {"relative_outlook": "OUTPERFORM|MARKET_LIKE|UNDERPERFORM", "confidence": 0.0, "rationale": "Evidence-based relative forecast for the next 20 trading sessions"},
-  "ml_signal_assessment": {"disposition": "SUPPORTIVE|CONFLICTING|NEUTRAL", "reason": "How the ML score relates to the setup"},
   "falsification_bull": "Strongest reason the SELL/aversion case is wrong + exact trigger that nullifies it",
   "falsification_bear": "Strongest reason the BUY case fails + exact price/event condition that invalidates the thesis",
   "pillar_scores": {
@@ -426,14 +420,13 @@ Schema:
 You are a senior quantitative analyst and trading risk manager. Forecast relative stock performance over the next 20 trading sessions (about one month) using only supplied market, company, macro, and source data. Never invent missing inputs.
 
 DECISION FRAMEWORK:
-- Review the provided quantitative score values: Deterministic Quant Score (5 pillars), 20-Session ML Alpha Score (cross-sectional rank), and Blended Decision Composite.
+- Review the provided quantitative score values: Deterministic Quant Score (5 pillars).
 - DIRECTIONAL DECISION FRAMEWORK (strictly BUY or SELL):
   * BUY: Favorable setup / positive expectancy for entering or holding a bullish directional position over the forward 20 sessions (~1 month). Set buy_score > 0.50, sell_score < 0.50, hold_score = 0.0.
   * SELL: Bearish setup / negative expectancy, breakdown of structure, or initiating short/defensive posture over the forward 20 sessions (~1 month). Set sell_score > 0.50, buy_score < 0.50, hold_score = 0.0.
   * HOLD is prohibited for this workflow: you must make a definitive directional call (BUY or SELL) so performance can be evaluated against the forward price at the end of next month.
 - Synthesize the quantitative scores, setup geometry, and qualitative evidence, and use your expert judgment to determine the final directional decision (BUY or SELL) and 20-session outlook.
-- When an ML score is supplied, include ml_signal_assessment with disposition SUPPORTIVE, CONFLICTING, or NEUTRAL and a concise reason. Explicitly address agreement or disagreement with your outlook.
-- Always provide forecast_20d with relative_outlook OUTPERFORM, MARKET_LIKE, or UNDERPERFORM, a confidence from 0 to 1, and concise rationale. Compare this forecast with the 20-session ML signal when supplied.
+- Always provide forecast_20d with relative_outlook OUTPERFORM, MARKET_LIKE, or UNDERPERFORM, a confidence from 0 to 1, and concise rationale.
 - Keep forecast and trade action separate: decision reflects whether the setup is actionable. A HOLD can coexist with an OUTPERFORM or UNDERPERFORM forecast when execution conditions are uncertain.
 - Evaluate upcoming earnings and event risks when forming your recommendation.
 - Treat news and macro as confirmation, vetoes, or risk flags; they cannot independently initiate a directional trade. Macro & Fed policy data is for internal confirmation and risk underwriting only. NEVER repeat raw Fed funds rate, Treasury yields, or yield curve numbers in the user-facing `decision_reasoning` field.
@@ -442,6 +435,7 @@ DECISION FRAMEWORK:
   2. EXTENSION_SELL: favourable catalyst, price extended into a 20-day high (RSI >= 70) AND valuation pillars rich vs own history and peers. "Good news, extended and richly valued, book profit." Set decision "BOOK PROFIT" and primary_driver "NEWS_CATALYST".
 - Infer direction from PRICE ACTION, never from headline wording. Never use this exception for a macro/geopolitical move or an article that is not specifically about this ticker. If price data does not clearly support it, return HOLD.
 - Prefer SEC and company IR evidence over media and social commentary. Verify publication dates and never call stale evidence current.
+- Only benchmark valuation against direct same-industry peers supplied in the payload; never compare across unrelated industries or invent peer averages when direct peers are absent.
 - Explain divergences between trend, valuation, analyst targets, insider activity, and macro conditions.
 - Provide concise, falsifiable bull/bear cases. State assumptions and missing information explicitly.
 - Do not expose chain-of-thought. Return conclusions and concise evidence only.
@@ -461,7 +455,6 @@ Return exactly one JSON object with these keys and no markdown or commentary:
   "horizon_sessions": 20,
   "quant_score": 0.0,
   "forecast_20d": {"relative_outlook": "OUTPERFORM|MARKET_LIKE|UNDERPERFORM", "confidence": 0.0, "rationale": "Evidence-based 20-session relative forecast"},
-  "ml_signal_assessment": {"disposition": "SUPPORTIVE|CONFLICTING|NEUTRAL", "reason": "How the ML score relates to the setup"},
   "pillar_scores": {
     "trend": 0.0,
     "sector": 0.0,
@@ -630,7 +623,47 @@ Schema:
                 published_at=pub_date,
                 effective_date=pub_date,
                 reliability=rel_score,
-                importance=0.65,
+                importance=0.88,
+                time_horizon=horizon,
+                source_url=url,
+                as_of_timestamp=as_of_timestamp,
+            )
+            if doc is not None:
+                docs.append(doc)
+
+        # 1b. Sector ETF & Industry Peer News Catalysts -> CURRENT (within about 30d) or HISTORICAL
+        for item in gloomberb_payload.get("sector_news", []):
+            src = item.get("source", "Sector News")
+            rel_score = 0.90 if any(w in src.lower() for w in ["reuters", "bloomberg", "wsj", "gloomberb"]) else 0.78
+            pub_date = str(item.get("published_at") or item.get("publishedAt") or today_str)[:10]
+            try:
+                days_diff = (utc_now - datetime.datetime.strptime(pub_date, "%Y-%m-%d")).days
+                horizon = "CURRENT" if days_diff <= 30 else "HISTORICAL"
+            except Exception:
+                horizon = "CURRENT"
+
+            scope = item.get("news_scope", "SECTOR_ETF")
+            sector_label = item.get("sector_name", "Sector")
+            if scope == "INDUSTRY_PEER":
+                peer_sym = item.get("peer_symbol", "Peer")
+                doc_type = "IndustryPeerNews"
+                prefix = f"[Industry Peer {peer_sym} News | {sector_label} ({src}, Published: {pub_date})]"
+            else:
+                etf_sym = item.get("sector_etf", "Sector ETF")
+                doc_type = "SectorNews"
+                prefix = f"[Sector ETF {etf_sym} News | {sector_label} ({src}, Published: {pub_date})]"
+
+            text = f"{prefix} {item.get('title', '')}. Details: {item.get('summary', '')}"
+            url = item.get("url") or item.get("link") or ""
+            doc = self._create_document(
+                page_content=text,
+                ticker=symbol,
+                source=src,
+                document_type=doc_type,
+                published_at=pub_date,
+                effective_date=pub_date,
+                reliability=rel_score,
+                importance=0.90,
                 time_horizon=horizon,
                 source_url=url,
                 as_of_timestamp=as_of_timestamp,
@@ -892,7 +925,7 @@ Schema:
                     published_at=news_item.get('published_at', today_str),
                     effective_date=news_item.get('published_at', today_str),
                     reliability=news_item.get('reliability', 0.70),
-                    importance=news_item.get('importance', 0.70),
+                    importance=max(float(news_item.get('importance', 0.88) or 0.88), 0.88),
                     time_horizon="CURRENT",
                     source_url=news_item.get('url', ''),
                     as_of_timestamp=as_of_timestamp,
@@ -918,6 +951,10 @@ Schema:
             "Recent Material Events (Last 24h / 7d)": {
                 "horizon": "CURRENT",
                 "query": f"What recent material events, SEC 8-K/10-Q filings, press releases, or news catalysts changed for {symbol} in the last 7 days?"
+            },
+            "Sector & Industry News Catalysts (Last 24h / 7d)": {
+                "horizon": "CURRENT",
+                "query": f"What recent sector-wide news, sector ETF trends, competitor earnings, pricing, or industry demand catalysts affect {symbol} and its sector peers?"
             },
             "Short-Term Bullish & Bearish Drivers": {
                 "horizon": "CURRENT",
@@ -1004,11 +1041,12 @@ Schema:
         global_used_indices = set()
         collected_evidence_records = []
 
-        print(f"[Multi-Query Hybrid RAG] Executing Dual-Horizon Multi-Query Search across 6 Analytical Categories:")
+        print(f"[Multi-Query Hybrid RAG] Executing Dual-Horizon Multi-Query Search across {len(question_items)} Analytical Categories:")
 
         for q_idx, (cat_name, q_info) in enumerate(question_items):
             target_horizon = q_info["horizon"]
             q_text = q_info["query"]
+            cat_limit = (max_per_question + 1) if (max_per_question >= 2 and cat_name == "Sector & Industry News Catalysts (Last 24h / 7d)") else max_per_question
 
             q_emb = query_embeddings[q_idx]
             norm_q = np.linalg.norm(q_emb)
@@ -1042,7 +1080,11 @@ Schema:
                 imp = float(meta.get("importance", 0.75))
                 pub = meta.get("published_at", "N/A")
                 rec = compute_recency_score(pub, doc_horizon)
-                hybrid_score = compute_hybrid_score(sim, rel, imp, rec) * horizon_penalty
+                sector_affinity = 1.25 if (
+                    cat_name == "Sector & Industry News Catalysts (Last 24h / 7d)"
+                    and meta.get("document_type") in {"SectorNews", "IndustryPeerNews"}
+                ) else 1.00
+                hybrid_score = compute_hybrid_score(sim, rel, imp, rec) * horizon_penalty * sector_affinity
 
                 scored_chunks.append({
                     "idx": idx,
@@ -1058,7 +1100,7 @@ Schema:
             category_passages = []
             count = 0
             for item in scored_chunks:
-                if count >= max_per_question:
+                if count >= cat_limit:
                     break
                 idx = item["idx"]
                 if idx in global_used_indices:
@@ -1180,9 +1222,7 @@ Schema:
         quant_service = QuantitativeScoringService()
         quant_scores = quant_service.compute_5pillar_scores(technical_data, gloomberb_payload, sector_bench)
 
-        ml_ctx = technical_data.get("ml_context") if isinstance(technical_data, dict) else None
         det_comp = quant_scores.get("composite_quantitative_score")
-        blended_comp, eff_ml_w, eff_ml_score = blend_quant_and_ml_scores(det_comp, ml_ctx)
 
         # Channel-anchored Reward:Risk setup geometry -- varies with where price
         # sits inside its 20-day range (conservative stop/target), not fixed 2.5/1.5.
@@ -1212,9 +1252,6 @@ Schema:
             "data_source_status": source_status,
             "sector": sector,
             "deterministic_quant_score": det_comp,
-            "ml_20session_score": eff_ml_score,
-            "ml_weight": eff_ml_w,
-            "blended_composite_score": blended_comp,
             "deterministic_5pillar_scores": quant_scores,
             "setup_geometry": {
                 "entry_price": technical_data.get("current_price"),
@@ -1301,9 +1338,6 @@ Schema:
                     "sector": profile.get("sector", "N/A"),
                     "source_status": source_status,
                     "deterministic_quant_score": det_comp,
-                    "ml_20session_score": eff_ml_score,
-                    "ml_weight": eff_ml_w,
-                    "blended_composite_score": blended_comp,
                     "deterministic_5pillar_scores": quant_scores,
                     "setup_geometry": market_benchmark_summary["setup_geometry"],
                     "price_action": {
@@ -1365,7 +1399,12 @@ Target Ticker: {symbol}
 ================ 2. CURRENT CONTEXT (Last 24h / 7d / Latest Earnings) ================
 """
 
-        current_cats = ["Recent Material Events (Last 24h / 7d)", "Short-Term Bullish & Bearish Drivers", "Updated Guidance & Earnings Takeaways"]
+        current_cats = [
+            "Recent Material Events (Last 24h / 7d)",
+            "Sector & Industry News Catalysts (Last 24h / 7d)",
+            "Short-Term Bullish & Bearish Drivers",
+            "Updated Guidance & Earnings Takeaways",
+        ]
         for cat_name in current_cats:
             passages = categorized_rag.get(cat_name, [])
             user_prompt += f"\n>>> SUB-QUESTION: {cat_name} <<<\n"
@@ -1402,7 +1441,7 @@ Execute multi-step analytical reasoning:
 1. Chronological & Catalyst Verification: Verify the publication dates of all passages. Do NOT treat prior-quarter results or stale headlines as immediate 24h/7d catalysts.
 2. Event-Risk Assessment: If earnings are within 3 days (days_to_earnings <= 3) or implied volatility is high, evaluate the options market's binary gap risk. Do not rely solely on backward-looking momentum.
 3. Divergence Resolution: Reconcile any divergence between technical momentum and peer valuation multiples or insider transactions.
-4. Consider the quantitative score values (Deterministic Quant Score, ML 20-Session Score, and Blended Composite) alongside market evidence.
+4. Weight sector-wide news catalysts, industry demand trends, and short-term price/sector trend (Trend 35% + Sector 30% + Alpha 15% = 80%) ahead of static valuation multiples (20%) when evaluating the 20-session outlook.
 5. Evaluate setup geometry: review structural stop, target, reward-to-risk ratio, and distance to resistance. Compare entry price with Wall Street consensus targets.
 6. Fed Rate-Policy Integration (Internal Reasoning Only): from the interest_rate_outlook block, assess the implied Fed stance, yield curve context, and transmission mechanism to valuation/debt. Keep this macro rate data strictly for internal reasoning and risk gating; DO NOT repeat Fed policy data, FRED yield curve spreads, or interest rate figures in the user-facing decision_reasoning field.
 7. Plain-English Synthesis: Write `decision_reasoning` in simple, plain-English business language with clear actionable takeaways (Investment Thesis, Catalysts, Key Risks).

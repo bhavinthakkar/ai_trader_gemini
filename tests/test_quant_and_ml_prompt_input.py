@@ -13,6 +13,7 @@ import pytest
 from quant.composite_score import (
     blend_quant_and_ml_scores,
     format_quant_and_ml_context,
+    format_quant_context,
 )
 from rag_service import RAGService
 
@@ -63,11 +64,11 @@ def test_format_quant_and_ml_context_in_scope():
 
     # 1. Deterministic Quant Score checks
     assert "DETERMINISTIC QUANT SCORE: 46.41 / 100" in prompt_text
-    assert "Historical Trend (25% weight):          27.24 / 100" in prompt_text
-    assert "Sector Relative Strength (20% weight):  52.70 / 100" in prompt_text
-    assert "Relative Market Alpha (20% weight):     60.80 / 100" in prompt_text
-    assert "Valuation History (15% weight):         85.00 / 100" in prompt_text
-    assert "Peer Valuation (20% weight):            17.58 / 100" in prompt_text
+    assert "Historical Trend (35% weight):          27.24 / 100" in prompt_text
+    assert "Sector Relative Strength (30% weight):  52.70 / 100" in prompt_text
+    assert "Relative Market Alpha (15% weight):     60.80 / 100" in prompt_text
+    assert "Valuation History (10% weight):         85.00 / 100" in prompt_text
+    assert "Peer Valuation (10% weight):            17.58 / 100" in prompt_text
     assert "Financial Quality: 76.00 / 100 (Value-Trap Guard: CLEAR" in prompt_text
     assert "Vol Factor: 0.85" in prompt_text
 
@@ -163,8 +164,33 @@ def test_format_quant_and_ml_context_insufficient_pillars():
     assert "QUANTITATIVE SUMMARY FOR MASTER TRADER:" in prompt_text
 
 
-def test_rag_service_benchmark_summary_includes_quant_and_ml_scores():
-    """Verify that RAGService includes deterministic_quant_score and ml_20session_score in structured summary."""
+def test_format_quant_context_omits_ml_score():
+    """Verify pure deterministic quant context omits ML 20-session score and ML assessment directives."""
+    det_scores = {
+        "composite_quantitative_score": 71.25,
+        "raw_composite": 75.00,
+        "vol_factor": 0.95,
+        "trend_score": 80.0,
+        "sector_relative_score": 72.0,
+        "market_alpha_score": 68.0,
+        "valuation_history_score": 70.0,
+        "peer_valuation_score": 82.0,
+        "financial_quality_score": 85.0,
+        "is_value_trap": False,
+        "value_trap_reasons": [],
+    }
+    prompt_text = format_quant_context(
+        deterministic_scores=det_scores,
+        m_data={"current_price": 100.0, "atr": 2.5},
+        symbol="SNDK",
+    )
+    assert "DETERMINISTIC QUANT SCORE: 71.25 / 100" in prompt_text
+    assert "ML ALPHA SCORE" not in prompt_text
+    assert "ml_signal_assessment" not in prompt_text
+
+
+def test_rag_service_benchmark_summary_uses_deterministic_quant_without_ml():
+    """Verify that RAGService includes deterministic_quant_score and omits ML score blending."""
     rag = RAGService()
     gloomberb_payload = {
         "symbol": "NVDA",
@@ -209,9 +235,7 @@ def test_rag_service_benchmark_summary_includes_quant_and_ml_scores():
 
     summary = payload["technical_summary"]
     assert "deterministic_quant_score" in summary
-    assert "ml_20session_score" in summary
-    assert "blended_composite_score" in summary
-    assert summary["ml_weight"] == 0.20
-    assert summary["ml_20session_score"] == 90.0
     assert summary["deterministic_quant_score"] is not None
-    assert summary["blended_composite_score"] is not None
+    assert "ml_20session_score" not in summary
+    assert "ml_weight" not in summary
+    assert "blended_composite_score" not in summary

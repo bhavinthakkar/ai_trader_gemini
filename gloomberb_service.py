@@ -1,6 +1,9 @@
 import os
 import json
+import math
+import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import requests
 import yfinance as yf
 from dotenv import load_dotenv
@@ -31,13 +34,22 @@ class GloomberbService:
 
     SECTOR_ETF_MAP = {
         "Technology": "XLK",
+        "Information Technology": "XLK",
         "Communication Services": "XLC",
         "Consumer Cyclical": "XLY",
         "Consumer Discretionary": "XLY",
+        "Consumer Defensive": "XLP",
+        "Consumer Staples": "XLP",
         "Financial Services": "XLF",
+        "Financials": "XLF",
         "Healthcare": "XLV",
+        "Health Care": "XLV",
         "Energy": "XLE",
-        "Industrials": "XLI"
+        "Industrials": "XLI",
+        "Basic Materials": "XLB",
+        "Materials": "XLB",
+        "Real Estate": "XLRE",
+        "Utilities": "XLU",
     }
 
     def __init__(self):
@@ -268,83 +280,217 @@ class GloomberbService:
                     break
         return sector_info
 
-    def fetch_news(self, symbol: str) -> list:
-        """Sources live breaking news from official gloomberb CLI terminal feed, with Finnhub/Google News fallbacks."""
+    @staticmethod
+    def _parse_rss_pub_date(raw_pub: str, fallback_date: str) -> str:
+        """Parse an RSS RFC-2822 or ISO date string into YYYY-MM-DD."""
+        if not raw_pub:
+            return fallback_date
+        try:
+            from email.utils import parsedate_to_datetime
+            dt = parsedate_to_datetime(str(raw_pub).strip())
+            return dt.strftime("%Y-%m-%d")
+        except Exception:
+            text = str(raw_pub).strip()
+            return text[:10] if len(text) >= 10 else fallback_date
+
+    def _fetch_rss_news_for_ticker(self, symbol: str, max_items: int = 5) -> list:
+        """Fetch recent headlines from Yahoo Finance RSS feed as a resilient fallback."""
+        import datetime
+        import urllib.request
+        import xml.etree.ElementTree as ET
+
+        today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+        url = f"https://finance.yahoo.com/rss/headline?s={symbol}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        items = []
+        try:
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                root = ET.fromstring(resp.read())
+                for node in root.findall(".//item"):
+                    title_el = node.find("title")
+                    desc_el = node.find("description")
+                    pub_el = node.find("pubDate")
+                    link_el = node.find("link")
+                    title = title_el.text.strip() if title_el is not None and title_el.text else ""
+                    if not title:
+                        continue
+                    summary = desc_el.text.strip() if desc_el is not None and desc_el.text else title
+                    pub_date = self._parse_rss_pub_date(pub_el.text if pub_el is not None else "", today_str)
+                    link = link_el.text.strip() if link_el is not None and link_el.text else ""
+                    items.append({
+                        "source": "Yahoo Finance RSS",
+                        "title": title,
+                        "summary": summary[:280],
+                        "published_at": pub_date,
+                        "url": link,
+                        "category": "News",
+                    })
+                    if len(items) >= max_items:
+                        break
+        except Exception:
+            pass
+        return items
+
+    def _fetch_news_items_for_ticker(self, symbol: str, max_items: int = 6) -> list:
+        """Shared news collector across Gloomberb CLI, Finnhub, yfinance, and Yahoo RSS."""
         import datetime
         news_items = []
+        seen_titles = set()
         today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+
+        def _append_unique(entry: dict):
+            title = (entry.get("title") or "").strip()
+            norm = title.lower()
+            if title and norm not in seen_titles:
+                seen_titles.add(norm)
+                news_items.append(entry)
 
         # 1. Official gloom-sh/gloomberb CLI News Feed
         cli_news = self.run_cli("news", symbol)
         if cli_news and isinstance(cli_news, list):
-            print(f"[GloomberbService] Fetched {len(cli_news)} news items directly from official gloom-sh/gloomberb CLI feed.")
-            for item in cli_news[:6]:
+            for item in cli_news[:max_items]:
                 title = item.get("title")
                 source = item.get("source") or "Gloomberb CLI"
                 url = item.get("url", "")
                 pub_raw = item.get("publishedAt") or item.get("published_at") or ""
                 pub_date = str(pub_raw)[:10] if pub_raw else today_str
                 if title:
-                    news_items.append({
+                    _append_unique({
                         "source": f"Gloomberb Terminal ({source})",
                         "title": title,
-                        "summary": f"{title}. Full article available at {url[:100]}",
+                        "summary": f"{title}. Full article available at {url[:100]}" if url else title,
                         "published_at": pub_date,
-                        "category": "News"
+                        "url": url,
+                        "category": "News",
                     })
 
         # 2. Finnhub Real-Time Company News API Fallback
         finnhub_key = os.getenv("FINNHUB_API_KEY")
-        if finnhub_key and len(news_items) < 4:
+        if finnhub_key and len(news_items) < max_items:
             try:
                 today = datetime.datetime.now().strftime("%Y-%m-%d")
                 week_ago = (datetime.datetime.now() - datetime.timedelta(days=7)).strftime("%Y-%m-%d")
                 url = f"https://finnhub.io/api/v1/company-news?symbol={symbol}&from={week_ago}&to={today}&token={finnhub_key}"
                 res = requests.get(url, timeout=5)
                 if res.status_code == 200 and isinstance(res.json(), list):
-                    articles = res.json()
-                    for a in articles[:4]:
+                    for a in res.json()[:max_items]:
                         headline = a.get("headline")
                         summary = a.get("summary") or headline
                         source = a.get("source") or "Finnhub Live"
                         dt_val = a.get("datetime")
                         pub_date = datetime.datetime.fromtimestamp(dt_val).strftime("%Y-%m-%d") if dt_val else today
-                        if headline and not any(n["title"] == headline for n in news_items):
-                            news_items.append({
+                        if headline:
+                            _append_unique({
                                 "source": f"Finnhub Live ({source})",
                                 "title": headline,
                                 "summary": summary[:250] if summary else headline,
                                 "published_at": pub_date,
-                                "category": "News"
+                                "url": a.get("url", ""),
+                                "category": "News",
                             })
             except Exception:
                 pass
 
         # 3. Yahoo Finance Live News Stream
-        try:
-            ticker = yf.Ticker(symbol)
-            yf_news = ticker.news or []
-            for item in yf_news[:4]:
-                title = item.get("title") or item.get("content", {}).get("title")
-                publisher = item.get("publisher") or item.get("content", {}).get("provider", {}).get("displayName")
-                summary = item.get("summary") or item.get("content", {}).get("summary", "")
-                pub_time = item.get("providerPublishTime")
-                pub_date = datetime.datetime.fromtimestamp(pub_time).strftime("%Y-%m-%d") if pub_time else today_str
-                if title and not any(n["title"] == title for n in news_items):
-                    news_items.append({
-                        "source": publisher or "Yahoo Finance",
-                        "title": title,
-                        "summary": summary[:250] if summary else title,
-                        "published_at": pub_date,
-                        "category": "News"
-                    })
-        except Exception:
-            pass
+        if len(news_items) < max_items:
+            try:
+                ticker = yf.Ticker(symbol)
+                yf_news = ticker.news or []
+                for item in yf_news[:max_items]:
+                    title = item.get("title") or item.get("content", {}).get("title")
+                    publisher = item.get("publisher") or item.get("content", {}).get("provider", {}).get("displayName")
+                    summary = item.get("summary") or item.get("content", {}).get("summary", "")
+                    pub_time = item.get("providerPublishTime")
+                    pub_date = datetime.datetime.fromtimestamp(pub_time).strftime("%Y-%m-%d") if pub_time else today_str
+                    if title:
+                        _append_unique({
+                            "source": publisher or "Yahoo Finance",
+                            "title": title,
+                            "summary": summary[:250] if summary else title,
+                            "published_at": pub_date,
+                            "category": "News",
+                        })
+            except Exception:
+                pass
 
-        if not news_items:
-            print(f"[GloomberbService] News source unavailable for {symbol}: no real items from CLI/Finnhub/Yahoo streams.")
+        # 4. Yahoo Finance RSS fallback when prior feeds returned fewer than 3 items
+        if len(news_items) < 3:
+            for item in self._fetch_rss_news_for_ticker(symbol, max_items=max_items):
+                _append_unique(item)
+                if len(news_items) >= max_items:
+                    break
 
+        return news_items[:max_items]
+
+    def fetch_news(self, symbol: str) -> list:
+        """Sources live breaking news from official gloomberb CLI terminal feed, with Finnhub/Yahoo/RSS fallbacks."""
+        news_items = self._fetch_news_items_for_ticker(symbol, max_items=6)
+        if news_items:
+            print(f"[GloomberbService] Fetched {len(news_items)} news items for {symbol}.")
+        else:
+            print(f"[GloomberbService] News source unavailable for {symbol}: no real items from CLI/Finnhub/Yahoo/RSS streams.")
         return news_items
+
+    def fetch_sector_news(
+        self,
+        symbol: str,
+        sector_name: str = "Technology",
+        sector_etf: str = None,
+        peer_symbols: list = None,
+        max_sector_items: int = 5,
+        max_peer_items: int = 5,
+    ) -> list:
+        """
+        Sources sector-wide ETF news and top industry-peer news so RAG receives
+        broader sector catalysts, demand trends, and competitor developments.
+        """
+        etf = sector_etf or self.SECTOR_ETF_MAP.get(sector_name, "SPY")
+        peers = [
+            str(p).strip().upper()
+            for p in (peer_symbols or [])
+            if p and str(p).strip().upper() != str(symbol or "").strip().upper()
+        ][:3]
+
+        sector_news = []
+        seen_titles = set()
+
+        def _collect_for(target_sym: str, scope: str, limit: int) -> list:
+            raw = self._fetch_news_items_for_ticker(target_sym, max_items=limit)
+            tagged = []
+            for item in raw:
+                copy_item = dict(item)
+                copy_item["category"] = "SectorNews"
+                copy_item["news_scope"] = scope
+                copy_item["sector_name"] = sector_name
+                copy_item["sector_etf"] = etf
+                if scope == "INDUSTRY_PEER":
+                    copy_item["peer_symbol"] = target_sym
+                tagged.append(copy_item)
+            return tagged
+
+        tasks = [(etf, "SECTOR_ETF", max_sector_items)]
+        per_peer = max(2, max_peer_items // max(1, len(peers))) if peers else 0
+        for peer_sym in peers:
+            tasks.append((peer_sym, "INDUSTRY_PEER", per_peer))
+
+        with ThreadPoolExecutor(max_workers=min(4, len(tasks))) as executor:
+            futures = [executor.submit(_collect_for, t_sym, t_scope, t_lim) for t_sym, t_scope, t_lim in tasks]
+            for fut in futures:
+                try:
+                    for item in fut.result():
+                        norm = (item.get("title") or "").strip().lower()
+                        if norm and norm not in seen_titles:
+                            seen_titles.add(norm)
+                            sector_news.append(item)
+                except Exception:
+                    continue
+
+        if sector_news:
+            print(
+                f"[GloomberbService] Fetched {len(sector_news)} sector/peer news items "
+                f"for {symbol} ({sector_name} / {etf}, peers={peers})."
+            )
+        return sector_news
 
     def fetch_filings(self, symbol: str) -> list:
         """Sources SEC EDGAR filings via official gloomberb CLI terminal and SEC API fallbacks."""
@@ -1206,6 +1352,212 @@ class GloomberbService:
                     cor_data["interpretation"] = "Uncorrelated / Independent"
         return cor_data
 
+    @staticmethod
+    def _clean_positive_float(val):
+        """Return positive finite float or None."""
+        try:
+            if val is None or isinstance(val, bool):
+                return None
+            fval = float(val)
+            if math.isnan(fval) or math.isinf(fval) or fval <= 0.0:
+                return None
+            return fval
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _company_name_root(name: str) -> str:
+        """Normalize a company name to strip legal suffixes and share-class labels."""
+        if not name:
+            return ""
+        cleaned = re.sub(r"[^\w\s]", " ", str(name).lower())
+        cleaned = re.sub(r"\bclass\s+[a-z0-9]+\b", " ", cleaned)
+        suffixes = {
+            "inc", "incorporated", "corp", "corporation", "co", "company",
+            "ltd", "limited", "plc", "llc", "lp", "nv", "sa", "se", "ag",
+            "holdings", "holding", "group", "the",
+        }
+        tokens = [t for t in cleaned.split() if t not in suffixes]
+        return " ".join(tokens).strip()
+
+    @classmethod
+    def _extract_yf_valuation_metrics(cls, info: dict) -> dict:
+        """Extract normalized valuation multiples and quality ratios from a yfinance info dict."""
+        if not isinstance(info, dict):
+            return {}
+        metrics = {}
+        name = info.get("shortName") or info.get("longName")
+        if name:
+            metrics["peer_name"] = str(name)
+
+        fwd_pe = cls._clean_positive_float(info.get("forwardPE"))
+        if fwd_pe is not None:
+            metrics["forward_pe"] = round(fwd_pe, 2)
+
+        ev = cls._clean_positive_float(info.get("enterpriseValue"))
+        ebitda = cls._clean_positive_float(info.get("ebitda"))
+        ev_ebitda = cls._clean_positive_float(info.get("enterpriseToEbitda"))
+        if ev_ebitda is None and ev is not None and ebitda is not None:
+            ev_ebitda = ev / ebitda
+        if ev_ebitda is not None:
+            metrics["ev_to_ebitda"] = round(ev_ebitda, 2)
+
+        p_to_s = cls._clean_positive_float(info.get("priceToSalesTrailing12Months"))
+        if p_to_s is not None:
+            metrics["price_to_sales"] = round(p_to_s, 2)
+
+        fcf = info.get("freeCashflow")
+        rev = cls._clean_positive_float(info.get("totalRevenue"))
+        if fcf is not None and not isinstance(fcf, bool) and rev is not None:
+            try:
+                fcf_val = float(fcf)
+                if not math.isnan(fcf_val) and not math.isinf(fcf_val):
+                    metrics["fcf_margin"] = round((fcf_val / rev) * 100.0, 2)
+            except (TypeError, ValueError):
+                pass
+
+        debt = info.get("totalDebt")
+        cash = info.get("totalCash")
+        if debt is not None and cash is not None and ebitda is not None:
+            try:
+                debt_val = float(debt)
+                cash_val = float(cash)
+                if not (math.isnan(debt_val) or math.isnan(cash_val)):
+                    metrics["net_debt_to_ebitda"] = round((debt_val - cash_val) / ebitda, 2)
+            except (TypeError, ValueError):
+                pass
+
+        return metrics
+
+    @staticmethod
+    def _safe_ticker_info(symbol: str) -> dict:
+        """Best-effort yfinance info lookup returning {} on errors."""
+        try:
+            info = yf.Ticker(symbol).info
+            return info if isinstance(info, dict) else {}
+        except Exception:
+            return {}
+
+    def resolve_peers_with_info(
+        self,
+        symbol: str,
+        max_peers: int = 4,
+        target_info: dict = None,
+    ) -> tuple:
+        """
+        Globally resolve comparable same-industry peers for any ticker.
+
+        Resolution order:
+        1. Explicit curated overrides in PEER_MAP (for multi-segment mega-caps).
+        2. Dynamic same-industry peers from yfinance Industry.top_companies,
+           ranked by market-cap proximity and verified to have valuation data.
+        3. Broad sector fallback (yfinance Sector.top_companies) only when the
+           industry pool yields fewer than 2 non-self candidates.
+        4. Empty list [] when no valid peers exist (never falls back to unrelated MSFT/GOOGL).
+        """
+        sym = str(symbol or "").strip().upper()
+        if not sym or max_peers <= 0:
+            return [], {}
+
+        if sym in self.PEER_MAP:
+            curated = [p.upper() for p in self.PEER_MAP[sym] if p.upper() != sym][:max_peers]
+            return curated, {}
+
+        info = target_info if isinstance(target_info, dict) and target_info else self._safe_ticker_info(sym)
+        if not info:
+            return [], {}
+
+        industry_key = info.get("industryKey")
+        sector_key = info.get("sectorKey")
+        target_mcap = self._clean_positive_float(info.get("marketCap"))
+        target_name_root = self._company_name_root(info.get("shortName") or info.get("longName") or "")
+        base_sym = sym.split(".")[0].split("-")[0]
+
+        def _is_same_entity_symbol(cand: str) -> bool:
+            cu = str(cand or "").strip().upper()
+            if not cu or cu == sym:
+                return True
+            return cu.split(".")[0].split("-")[0] == base_sym
+
+        candidates = []
+        if industry_key:
+            try:
+                ind_df = yf.Industry(industry_key).top_companies
+                if ind_df is not None and not ind_df.empty:
+                    for idx_sym in ind_df.index:
+                        cu = str(idx_sym).strip().upper()
+                        if not _is_same_entity_symbol(cu) and cu not in candidates:
+                            candidates.append(cu)
+            except Exception:
+                pass
+
+        # Fall back to sector only if industry pool cannot supply at least 2 candidates
+        if len(candidates) < 2 and sector_key:
+            try:
+                sec_df = yf.Sector(sector_key).top_companies
+                if sec_df is not None and not sec_df.empty:
+                    for idx_sym in sec_df.index:
+                        cu = str(idx_sym).strip().upper()
+                        if not _is_same_entity_symbol(cu) and cu not in candidates:
+                            candidates.append(cu)
+            except Exception:
+                pass
+
+        candidates = candidates[:12]
+        if not candidates:
+            return [], {}
+
+        peer_info_cache = {}
+        with ThreadPoolExecutor(max_workers=min(6, len(candidates))) as executor:
+            futures = {c: executor.submit(self._safe_ticker_info, c) for c in candidates}
+            for c, fut in futures.items():
+                try:
+                    peer_info_cache[c] = fut.result() or {}
+                except Exception:
+                    peer_info_cache[c] = {}
+
+        scored = []
+        for idx, c in enumerate(candidates):
+            c_info = peer_info_cache.get(c, {})
+            if not c_info:
+                continue
+
+            # Exclude dual-class shares of the same company (e.g., GOOG vs GOOGL)
+            c_name_root = self._company_name_root(c_info.get("shortName") or c_info.get("longName") or "")
+            if target_name_root and c_name_root:
+                if c_name_root == target_name_root or (
+                    len(target_name_root) >= 5
+                    and (c_name_root.startswith(target_name_root) or target_name_root.startswith(c_name_root))
+                ):
+                    continue
+
+            has_fwd_pe = self._clean_positive_float(c_info.get("forwardPE")) is not None
+            has_ev_ebitda = (
+                self._clean_positive_float(c_info.get("enterpriseToEbitda")) is not None
+                or (
+                    self._clean_positive_float(c_info.get("enterpriseValue")) is not None
+                    and self._clean_positive_float(c_info.get("ebitda")) is not None
+                )
+            )
+            if not has_fwd_pe and not has_ev_ebitda:
+                continue
+
+            c_mcap = self._clean_positive_float(c_info.get("marketCap"))
+            if target_mcap is not None and c_mcap is not None:
+                dist = abs(math.log(c_mcap / target_mcap))
+            else:
+                dist = float(idx) + 100.0
+            scored.append((dist, idx, c))
+
+        scored.sort(key=lambda item: (item[0], item[1]))
+        selected = [item[2] for item in scored[:max_peers]]
+        return selected, {p: peer_info_cache[p] for p in selected if p in peer_info_cache}
+
+    def resolve_peers(self, symbol: str, max_peers: int = 4, target_info: dict = None) -> list:
+        """Public helper returning resolved comparable peer tickers for any symbol."""
+        peers, _ = self.resolve_peers_with_info(symbol, max_peers=max_peers, target_info=target_info)
+        return peers
+
     def fetch_peer_valuation(self, symbol: str) -> dict:
         """Sources EV/EBITDA, Price/Sales, Price/Free Cash Flow, and statistical correlations against direct peers."""
         valuation = {
@@ -1217,52 +1569,110 @@ class GloomberbService:
             "category": "PeerValuation"
         }
 
-        # 1. Target ticker valuation
+        # 1. Target ticker valuation (CLI first, yfinance enrichment for missing fields)
         target_val = self.run_cli("valuation", symbol)
+        target_info = self._safe_ticker_info(symbol)
+        if target_info.get("industry"):
+            valuation["industry"] = target_info.get("industry")
+        if target_info.get("sector"):
+            valuation["sector"] = target_info.get("sector")
+
         if target_val and isinstance(target_val, dict):
             fund = target_val.get("fundamentals", {}) or {}
-            ev = fund.get("enterpriseValue")
-            valuation["enterprise_value"] = f"${ev / 1e9:.2f}B" if ev else "N/A"
+            ev = self._clean_positive_float(fund.get("enterpriseValue"))
+            ebitda = self._clean_positive_float(fund.get("ebitda"))
+            rev = self._clean_positive_float(fund.get("revenue"))
+            if ev is not None:
+                valuation["enterprise_value"] = f"${ev / 1e9:.2f}B"
+            if ev is not None and ebitda is not None:
+                valuation["ev_to_ebitda"] = round(ev / ebitda, 2)
             fcf = fund.get("freeCashFlow")
             q = target_val.get("quote", {}) or {}
-            mcap = q.get("marketCap")
+            mcap = self._clean_positive_float(q.get("marketCap"))
             if fcf and mcap and fcf > 0:
                 valuation["price_to_free_cash_flow"] = f"{mcap / fcf:.2f}x"
+            if mcap is not None and rev is not None:
+                valuation["price_to_sales"] = round(mcap / rev, 2)
 
-        # 2. Benchmark against peers with Gloomberb valuation & Gloomberb correlation
-        peers = self.PEER_MAP.get(symbol, ["MSFT", "GOOGL"])
-        for peer in peers:
+        if target_info:
+            if valuation["enterprise_value"] == "N/A":
+                t_ev = self._clean_positive_float(target_info.get("enterpriseValue"))
+                if t_ev is not None:
+                    valuation["enterprise_value"] = f"${t_ev / 1e9:.2f}B"
+            if valuation["ev_to_ebitda"] == "N/A":
+                t_ev_ebitda = self._clean_positive_float(target_info.get("enterpriseToEbitda"))
+                if t_ev_ebitda is None:
+                    t_ev = self._clean_positive_float(target_info.get("enterpriseValue"))
+                    t_ebitda = self._clean_positive_float(target_info.get("ebitda"))
+                    if t_ev is not None and t_ebitda is not None:
+                        t_ev_ebitda = t_ev / t_ebitda
+                if t_ev_ebitda is not None:
+                    valuation["ev_to_ebitda"] = round(t_ev_ebitda, 2)
+            if valuation["price_to_sales"] == "N/A":
+                t_ps = self._clean_positive_float(target_info.get("priceToSalesTrailing12Months"))
+                if t_ps is not None:
+                    valuation["price_to_sales"] = round(t_ps, 2)
+            if valuation["price_to_free_cash_flow"] == "N/A":
+                t_mcap = self._clean_positive_float(target_info.get("marketCap"))
+                t_fcf = self._clean_positive_float(target_info.get("freeCashflow"))
+                if t_mcap is not None and t_fcf is not None:
+                    valuation["price_to_free_cash_flow"] = f"{t_mcap / t_fcf:.2f}x"
+
+        # 2. Dynamically resolve direct industry peers (no unrelated MSFT/GOOGL fallback)
+        peers, peer_info_cache = self.resolve_peers_with_info(symbol, max_peers=4, target_info=target_info)
+        if not peers:
+            return valuation
+
+        def _build_peer_item(peer: str) -> dict:
             peer_item = {
                 "peer_symbol": peer,
                 "forward_pe": "N/A",
                 "ev_to_ebitda": "N/A",
                 "price_to_sales": "N/A",
-                "correlation_1y": "N/A"
+                "correlation_1y": "N/A",
             }
-            # Correlation
             cor = self.fetch_correlation(symbol, peer)
             if cor.get("correlation") != "N/A":
                 peer_item["correlation_1y"] = f"{cor['correlation']} ({cor['interpretation']})"
 
-            # Valuation
             p_val = self.run_cli("valuation", peer)
             if p_val and isinstance(p_val, dict):
                 p_fund = p_val.get("fundamentals", {}) or {}
+                p_quote = p_val.get("quote", {}) or {}
                 if p_fund.get("forwardPE"):
                     peer_item["forward_pe"] = round(float(p_fund["forwardPE"]), 2)
-                p_ev = p_fund.get("enterpriseValue")
-                p_ebitda = p_fund.get("ebitda")
-                if p_ev and p_ebitda and p_ebitda > 0:
+                p_ev = self._clean_positive_float(p_fund.get("enterpriseValue"))
+                p_ebitda = self._clean_positive_float(p_fund.get("ebitda"))
+                if p_ev is not None and p_ebitda is not None:
                     peer_item["ev_to_ebitda"] = round(float(p_ev / p_ebitda), 2)
                 p_fcf = p_fund.get("freeCashFlow")
-                p_rev = p_fund.get("revenue")
-                if p_fcf is not None and p_rev and p_rev > 0:
+                p_rev = self._clean_positive_float(p_fund.get("revenue"))
+                p_mcap = self._clean_positive_float(p_quote.get("marketCap"))
+                if p_mcap is not None and p_rev is not None:
+                    peer_item["price_to_sales"] = round(float(p_mcap / p_rev), 2)
+                if p_fcf is not None and p_rev is not None:
                     peer_item["fcf_margin"] = round(float((p_fcf / p_rev) * 100.0), 2)
                 p_debt = p_fund.get("totalDebt")
                 p_cash = p_fund.get("totalCash")
-                if p_debt is not None and p_cash is not None and p_ebitda and p_ebitda > 0:
+                if p_debt is not None and p_cash is not None and p_ebitda is not None:
                     peer_item["net_debt_to_ebitda"] = round(float((p_debt - p_cash) / p_ebitda), 2)
-            valuation["direct_peer_benchmarks"].append(peer_item)
+
+            # Enrich missing peer metrics from yfinance (cached during resolution or fetched for PEER_MAP)
+            p_info = peer_info_cache.get(peer)
+            if p_info is None:
+                p_info = self._safe_ticker_info(peer)
+            if p_info:
+                yf_metrics = self._extract_yf_valuation_metrics(p_info)
+                for key, val in yf_metrics.items():
+                    if key not in peer_item or peer_item[key] == "N/A":
+                        peer_item[key] = val
+
+            return peer_item
+
+        with ThreadPoolExecutor(max_workers=min(4, len(peers))) as executor:
+            futures = [executor.submit(_build_peer_item, peer) for peer in peers]
+            for fut in futures:
+                valuation["direct_peer_benchmarks"].append(fut.result())
 
         return valuation
 
@@ -1362,12 +1772,40 @@ class GloomberbService:
             market_movers = fut_movers.result()
             spy_correlation = fut_spy_cor.result()
 
-        sector_bench = self.fetch_sector_benchmark(profile.get("sector", "Technology"))
+        sector_name = profile.get("sector", "Technology")
+        if sector_name == "N/A" and isinstance(peer_val, dict) and peer_val.get("sector"):
+            sector_name = peer_val.get("sector")
+        sector_etf = self.SECTOR_ETF_MAP.get(sector_name, "SPY")
+        peer_symbols = [
+            p.get("peer_symbol")
+            for p in (peer_val.get("direct_peer_benchmarks", []) if isinstance(peer_val, dict) else [])
+            if isinstance(p, dict) and p.get("peer_symbol")
+        ]
+
+        with ThreadPoolExecutor(max_workers=2) as sec_executor:
+            fut_sec_bench = sec_executor.submit(self.fetch_sector_benchmark, sector_name)
+            fut_sec_news = sec_executor.submit(
+                self.fetch_sector_news,
+                symbol,
+                sector_name=sector_name,
+                sector_etf=sector_etf,
+                peer_symbols=peer_symbols,
+            )
+            sector_bench = fut_sec_bench.result()
+            sector_news = fut_sec_news.result()
+
+        # Deduplicate sector_news against direct ticker news titles
+        ticker_titles = {(n.get("title") or "").strip().lower() for n in (news or [])}
+        sector_news = [
+            sn for sn in (sector_news or [])
+            if (sn.get("title") or "").strip().lower() not in ticker_titles
+        ]
 
         return {
             "symbol": symbol,
             "quote": quote,
             "news": news,
+            "sector_news": sector_news,
             "filings": filings,
             "financials": financials,
             "options": options,
@@ -1384,6 +1822,7 @@ class GloomberbService:
             "market_spy_correlation": spy_correlation,
             "data_source_status": {
                 "news": "available" if news else "source_unavailable",
+                "sector_news": "available" if sector_news else "source_unavailable",
                 "filings": "available" if filings else "source_unavailable"
             }
         }

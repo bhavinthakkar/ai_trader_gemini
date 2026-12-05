@@ -50,8 +50,9 @@ class TestRAGOptimizations(unittest.TestCase):
         }
         res = rag.retrieve_knowledge_by_questions(payload, {}, max_per_question=1)
         self.assertEqual(len(calls), 2)
-        self.assertEqual(len(calls[1]), 6)
+        self.assertEqual(len(calls[1]), 7)
         self.assertIn("Recent Material Events (Last 24h / 7d)", res)
+        self.assertIn("Sector & Industry News Catalysts (Last 24h / 7d)", res)
 
     def test_bm25_boosts_exact_keyword_match(self):
         from collections import Counter
