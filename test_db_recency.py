@@ -4,7 +4,7 @@ import tempfile
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from db import init_db, get_latest_signals, get_summary_stats, delete_signals_older_than, get_connection
+from db import init_db, save_results, get_latest_signals, get_summary_stats, delete_signals_older_than, get_connection
 
 
 class TestDBRecency(unittest.TestCase):
@@ -102,6 +102,59 @@ class TestDBRecency(unittest.TestCase):
         self.assertIn("STOCK_A", symbols)
         self.assertIn("STOCK_B", symbols)
         self.assertNotIn("STOCK_C", symbols)
+
+    def test_db_init_migrates_existing_signals_table_and_saves_credit_and_dollar_columns(self):
+        legacy_db = os.path.join(self.tmp_dir.name, "legacy.db")
+        with sqlite3.connect(legacy_db) as conn:
+            conn.execute("""
+                CREATE TABLE signals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    symbol TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    confidence REAL,
+                    reason TEXT,
+                    institutional_data TEXT,
+                    macro_data TEXT,
+                    news TEXT,
+                    investment_bank_coverage TEXT,
+                    risk_assessment TEXT,
+                    pe_and_peg TEXT,
+                    model_used TEXT,
+                    raw_json TEXT
+                );
+            """)
+            conn.commit()
+
+        init_db(legacy_db)
+        save_results(
+            [
+                {
+                    "stock": "CRWV",
+                    "decision": "BUY",
+                    "confidence": 0.82,
+                    "credit_cohort": "Neocloud / AI Data Center",
+                    "sector_credit_regime": "IMPROVING",
+                    "sector_oas_bps": 310.0,
+                    "sector_oas_20d_change_bps": -30.0,
+                    "dollar_index": 103.5,
+                    "dollar_valuation_regime": "FAIR",
+                    "macro_confidence_delta": 0.06,
+                }
+            ],
+            db_path=legacy_db,
+        )
+
+        rows = get_latest_signals(db_path=legacy_db, max_age_days=None)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["credit_cohort"], "Neocloud / AI Data Center")
+        self.assertEqual(row["sector_credit_regime"], "IMPROVING")
+        self.assertAlmostEqual(row["sector_oas_bps"], 310.0)
+        self.assertAlmostEqual(row["sector_oas_20d_change_bps"], -30.0)
+        self.assertAlmostEqual(row["dollar_index"], 103.5)
+        self.assertEqual(row["dollar_valuation_regime"], "FAIR")
+        self.assertAlmostEqual(row["macro_confidence_delta"], 0.06)
 
 
 if __name__ == "__main__":

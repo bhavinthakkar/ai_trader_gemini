@@ -66,6 +66,7 @@ from quant.entry_setups import (
     PullbackSetupResult,
     evaluate_pullback_setup,
 )
+from quant.sector_credit import evaluate_sector_credit_and_dollar
 
 _POLICY = load_policy_config()
 WATCHLIST = ["000660.KS"]
@@ -187,7 +188,16 @@ def days_from_earnings_date(date_str, today=None) -> int:
         return None
 
 
-def gated_confidence(composite, pillar_scores: dict, data_completeness: float = 0.87, decision: str = "BUY") -> float:
+def gated_confidence(
+    composite,
+    pillar_scores: dict,
+    data_completeness: float = 0.87,
+    decision: str = "BUY",
+    raw_macro_score: float = 0.0,
+    max_macro_boost: float = 0.08,
+    max_macro_haircut: float = 0.08,
+    macro_confidence_context: dict = None,
+) -> float:
     """
     Formalized Signal Strength and Decision Quality Index (0..1) (Step 5.5):
     - Score Decisiveness D = |S - 50.0| / 50.0 in [0.0, 1.0]
@@ -201,6 +211,10 @@ def gated_confidence(composite, pillar_scores: dict, data_completeness: float = 
         pillar_scores=pillar_scores,
         data_completeness=data_completeness,
         decision=decision,
+        raw_macro_score=raw_macro_score,
+        max_macro_boost=max_macro_boost,
+        max_macro_haircut=max_macro_haircut,
+        macro_confidence_context=macro_confidence_context,
     )
     return res.signal_strength
 
@@ -362,11 +376,51 @@ def normalize_master_trader_json(
     else:
         data_completeness = _to_float(model_data_completeness, 0.0)
 
+    # Evaluate Sector Credit Spread & USD Valuation regime (non-USD equities exempted)
+    raw_sector = (
+        m_data.get("sector")
+        or (gloomberb_payload.get("profile") or {}).get("sector")
+        or (gloomberb_payload.get("sector_benchmark") or {}).get("sector_name")
+    )
+    if not raw_sector:
+        try:
+            raw_sector = get_company_profile(stock).get("sector")
+        except Exception:
+            raw_sector = None
+    existing_eval = macro_data.get("sector_credit_eval") if isinstance(macro_data.get("sector_credit_eval"), dict) else None
+    if existing_eval and existing_eval.get("cohort"):
+        sector_credit_eval = existing_eval
+    else:
+        sector_credit_eval = evaluate_sector_credit_and_dollar(
+            symbol=stock,
+            sector=raw_sector,
+            macro_data=macro_data,
+            m_data=m_data,
+            gloomberb_payload=gloomberb_payload,
+            policy=active_policy,
+        )
+    raw_macro_score = float(sector_credit_eval.get("raw_macro_score", 0.0) or 0.0)
+    macro_ctx = {
+        "cohort": sector_credit_eval.get("cohort"),
+        "sector_credit_regime": sector_credit_eval.get("sector_credit_regime"),
+        "dollar_valuation_regime": sector_credit_eval.get("dollar_valuation_regime"),
+        "exempt_non_usd": bool(sector_credit_eval.get("exempt_non_usd")),
+    }
+
     # Mechanistic confidence: a function of composite decisiveness, pillar agreement,
     # and data completeness -- NOT the model's stated number. Deterministic pillars are
     # authoritative for confidence. A HOLD never carries high conviction, so cap it.
     conf_composite = decision_composite
-    confidence = gated_confidence(conf_composite, pillar_scores, data_completeness)
+    confidence = gated_confidence(
+        conf_composite,
+        pillar_scores,
+        data_completeness,
+        decision=decision,
+        raw_macro_score=raw_macro_score,
+        max_macro_boost=float(sector_credit_eval.get("max_confidence_boost", 0.08)),
+        max_macro_haircut=float(sector_credit_eval.get("max_confidence_haircut", 0.08)),
+        macro_confidence_context=macro_ctx,
+    )
     if decision == "HOLD":
         confidence = round(min(confidence, 0.60), 2)
 
@@ -869,6 +923,8 @@ def normalize_master_trader_json(
         model_decision=model_decision,
         setup_evidence=setup_evidence,
         is_extreme_volatility=bool(vol_regime_info.get("is_extreme")),
+        raw_macro_score=raw_macro_score,
+        macro_confidence_context=macro_ctx,
     )
     if no_trade_reason and no_trade_reason == "SCHEMA_INVALID":
         structured_dec.failed_gates = ["SCHEMA_VALIDATION"]
@@ -994,7 +1050,46 @@ def normalize_master_trader_json(
         decision_origin = "QUANT_DETERMINISTIC"
 
     if final_decision == "HOLD":
-        confidence = round(min(confidence, 0.60), 2)
+        confidence = round(min(confidence, active_policy.signal_strength.hold_ceiling), 2)
+        effective_macro_delta = 0.0
+    else:
+        ss_final = calculate_signal_strength(
+            composite_score=conf_composite,
+            pillar_scores=pillar_scores,
+            data_completeness=data_completeness,
+            decision=final_decision,
+            raw_macro_score=raw_macro_score,
+            max_macro_boost=float(sector_credit_eval.get("max_confidence_boost", 0.08)),
+            max_macro_haircut=float(sector_credit_eval.get("max_confidence_haircut", 0.08)),
+            macro_confidence_context=macro_ctx,
+        )
+        confidence = ss_final.signal_strength
+        effective_macro_delta = float(ss_final.metrics.get("macro_confidence_delta", 0.0) or 0.0)
+        if catalyst_path and confidence < active_policy.dip_buy.catalyst_confidence_ceiling:
+            confidence = round(
+                min(
+                    confidence + active_policy.dip_buy.catalyst_confidence_boost,
+                    active_policy.dip_buy.catalyst_confidence_ceiling,
+                ),
+                2,
+            )
+        if final_decision in ("BUY", "DEEP BUY") and analyst_rr is not None and analyst_rr < 1.0:
+            confidence = round(max(0.50, confidence - 0.10), 2)
+
+    if sector_credit_eval.get("sector_credit_regime") == "DETERIORATING":
+        _append_risk(
+            f"Sector credit stress ({sector_credit_eval.get('cohort')}): "
+            f"{sector_credit_eval.get('debt_tier')} spreads widening."
+        )
+    if (
+        not sector_credit_eval.get("exempt_non_usd")
+        and float(sector_credit_eval.get("dollar_score", 0.0) or 0.0) <= -0.45
+        and sector_credit_eval.get("usd_sensitivity") == "HIGH_HEADWIND"
+    ):
+        _append_risk(
+            f"Strong US Dollar headwind ({sector_credit_eval.get('dollar_valuation_regime')}/"
+            f"{sector_credit_eval.get('dollar_trend_regime')}) for {sector_credit_eval.get('sector')}."
+        )
 
     # Realign internal action with authoritative decision
     if final_decision in ("BUY", "DEEP BUY"):
@@ -1100,6 +1195,13 @@ def normalize_master_trader_json(
         "us_10y_yield": us_10y_yield,
         "yield_spread_10y2y": yield_spread_10y2y,
         "fear_greed_score": fear_greed_score,
+        "credit_cohort": sector_credit_eval.get("cohort"),
+        "sector_credit_regime": sector_credit_eval.get("sector_credit_regime"),
+        "sector_oas_bps": sector_credit_eval.get("oas_bps"),
+        "sector_oas_20d_change_bps": sector_credit_eval.get("oas_20d_change_bps"),
+        "dollar_index": sector_credit_eval.get("dollar_index"),
+        "dollar_valuation_regime": sector_credit_eval.get("dollar_valuation_regime"),
+        "macro_confidence_delta": effective_macro_delta,
         "days_to_earnings": days_to_earnings,
         "implied_volatility": iv_val,
         "expected_move": expected_move,
@@ -1433,6 +1535,34 @@ def main():
                 if iro.get("fed_funds_rate") in ["N/A", None] and macro_data.get("fed_funds_rate") != "N/A":
                     iro["fed_funds_rate"] = macro_data.get("fed_funds_rate")
                 macro_econ["cftc_cot"] = macro_data.get("cftc_cot_summary", "")
+
+                # Sector Credit Spreads & USD Valuation context for RAG & deterministic scoring
+                profile_sec = (gloomberb_payload.get("profile") or {}).get("sector") or (gloomberb_payload.get("sector_benchmark") or {}).get("sector_name")
+                if not profile_sec:
+                    try:
+                        profile_sec = get_company_profile(symbol).get("sector")
+                    except Exception:
+                        profile_sec = None
+                sc_eval = evaluate_sector_credit_and_dollar(
+                    symbol=symbol,
+                    sector=profile_sec,
+                    macro_data=macro_data,
+                    m_data=m_data,
+                    gloomberb_payload=gloomberb_payload,
+                    policy=_POLICY,
+                )
+                macro_data["sector_credit_eval"] = sc_eval
+                macro_econ["sector_credit_outlook"] = {
+                    "cohort": sc_eval.get("cohort"),
+                    "debt_tier": sc_eval.get("debt_tier"),
+                    "oas_bps": sc_eval.get("oas_bps"),
+                    "oas_5d_change_bps": sc_eval.get("oas_5d_change_bps"),
+                    "oas_20d_change_bps": sc_eval.get("oas_20d_change_bps"),
+                    "sector_credit_regime": sc_eval.get("sector_credit_regime"),
+                    "exempt_non_usd": sc_eval.get("exempt_non_usd"),
+                }
+                if macro_data.get("dollar_valuation"):
+                    macro_econ["dollar_valuation"] = macro_data.get("dollar_valuation")
 
             # 4. Institutional Multi-Source Data Stream (IR, SEC direct, Earnings calls, Press releases, Reputable news)
             institutional_payload = institutional_service.get_all_institutional_data(symbol)

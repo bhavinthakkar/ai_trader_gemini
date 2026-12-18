@@ -249,6 +249,65 @@ class TestAuthoritativeDecisionContract(unittest.TestCase):
             if os.path.exists(db_path):
                 os.remove(db_path)
 
+    def test_normalize_applies_macro_confidence_delta_for_usd_buy_and_zeroes_on_hold(self):
+        """USD BUY gets bounded macro delta; non-USD and HOLD receive 0.0 macro_confidence_delta."""
+        improving_macro = {
+            "us_10y_yield": "4.20%",
+            "yield_curve_spread_10y2y": "+0.25%",
+            "credit_spreads": {
+                "HY": {"value_bps": 310.0, "change_5d_bps": -10.0, "change_20d_bps": -30.0},
+                "IG": {"value_bps": 85.0, "change_5d_bps": -2.0, "change_20d_bps": -8.0},
+                "etf_excess_20d": {"hyg_vs_lqd_pct": 2.0, "lqd_vs_ief_pct": 0.8},
+            },
+            "dollar_valuation": {
+                "index_level": 103.0,
+                "percentile_1y": 45.0,
+                "change_20d_pct": -0.5,
+                "valuation_regime": "FAIR",
+                "trend_regime": "STABLE",
+            },
+        }
+        raw_buy = {
+            "stock": "CRWV",
+            "decision": "BUY",
+            "primary_driver": "QUANT_STRUCTURE",
+            "confidence": 0.80,
+            "buy_score": 0.85,
+            "hold_score": 0.10,
+            "sell_score": 0.05,
+            "data_completeness": 0.95,
+        }
+        m_usd = dict(self.base_m_data, sector="Information Technology", currency="USD")
+        res_base = normalize_master_trader_json(raw_buy, "CRWV", m_usd, {}, {})
+        res_macro = normalize_master_trader_json(raw_buy, "CRWV", m_usd, improving_macro, {})
+
+        self.assertEqual(res_macro["decision"], "BUY")
+        self.assertEqual(res_macro["credit_cohort"], "Neocloud / AI Data Center")
+        self.assertEqual(res_macro["sector_credit_regime"], "IMPROVING")
+        self.assertGreater(res_macro["macro_confidence_delta"], 0.0)
+        self.assertGreater(res_macro["confidence"], res_base["confidence"])
+
+        # Non-USD equity must bypass deterministic macro delta
+        m_eu = dict(self.base_m_data, sector="Information Technology", currency="EUR")
+        res_eu = normalize_master_trader_json(raw_buy, "ASML.DE", m_eu, improving_macro, {})
+        self.assertEqual(res_eu["sector_credit_regime"], "EXEMPT_NON_USD")
+        self.assertEqual(res_eu["macro_confidence_delta"], 0.0)
+
+        # Gate-downgraded HOLD must have 0.0 delta and confidence <= 0.60
+        m_hold = dict(self.base_m_data, sector="Information Technology", currency="USD")
+        m_hold["deterministic_5pillar_scores"] = {
+            "composite_quantitative_score": 50.0,
+            "trend_score": 50.0,
+            "sector_relative_score": 50.0,
+            "market_alpha_score": 50.0,
+            "valuation_history_score": 50.0,
+            "peer_valuation_score": 50.0,
+        }
+        res_hold = normalize_master_trader_json(raw_buy, "CRWV", m_hold, improving_macro, {})
+        self.assertEqual(res_hold["decision"], "HOLD")
+        self.assertEqual(res_hold["macro_confidence_delta"], 0.0)
+        self.assertLessEqual(res_hold["confidence"], 0.60)
+
 
 if __name__ == "__main__":
     unittest.main()

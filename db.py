@@ -140,7 +140,14 @@ def init_db(db_path=DB_PATH):
             "rejection_reasons": "TEXT",
             "final_decision": "TEXT",
             "test_decision": "TEXT",
-            "decision_reasoning": "TEXT"
+            "decision_reasoning": "TEXT",
+            "credit_cohort": "TEXT",
+            "sector_credit_regime": "TEXT",
+            "sector_oas_bps": "REAL",
+            "sector_oas_20d_change_bps": "REAL",
+            "dollar_index": "REAL",
+            "dollar_valuation_regime": "TEXT",
+            "macro_confidence_delta": "REAL",
         }
 
         cursor.execute("PRAGMA table_info(signals);")
@@ -404,6 +411,13 @@ def save_results(results: list, model_used: str = "Gemini 3.6 Flash", db_path=DB
             us_10y_yield = _to_float(item.get("us_10y_yield"))
             yield_spread_10y2y = _to_float(item.get("yield_spread_10y2y") or item.get("yield_curve_spread_10y2y"))
             fear_greed_score = _to_float(item.get("fear_greed_score"))
+            credit_cohort = _ensure_str(item.get("credit_cohort"), "")
+            sector_credit_regime = _ensure_str(item.get("sector_credit_regime"), "")
+            sector_oas_bps = _to_float(item.get("sector_oas_bps"))
+            sector_oas_20d_change_bps = _to_float(item.get("sector_oas_20d_change_bps"))
+            dollar_index = _to_float(item.get("dollar_index"))
+            dollar_valuation_regime = _ensure_str(item.get("dollar_valuation_regime"), "")
+            macro_confidence_delta = _to_float(item.get("macro_confidence_delta"))
             days_to_earnings = item.get("days_to_earnings")
             if days_to_earnings is not None:
                 try:
@@ -552,8 +566,10 @@ def save_results(results: list, model_used: str = "Gemini 3.6 Flash", db_path=DB
                     run_id, model_status, passed_gates, failed_gates, data_quality_status, position_action, reason_codes, structured_decision,
                     danelfin_score, danelfin_signal, danelfin_details,
                     model_decision, candidate_action, candidate_type, setup_evidence, gate_results, rejection_reasons, final_decision,
-                    decision_reasoning, test_decision
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    decision_reasoning, test_decision,
+                    credit_cohort, sector_credit_regime, sector_oas_bps, sector_oas_20d_change_bps,
+                    dollar_index, dollar_valuation_regime, macro_confidence_delta
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 timestamp, stock, decision, confidence, reason, inst_data, macro_data, news,
                 bank_coverage, risk_info, pe_peg, model_used, raw_json,
@@ -576,7 +592,9 @@ def save_results(results: list, model_used: str = "Gemini 3.6 Flash", db_path=DB
                 run_id, model_status, passed_gates, failed_gates, data_quality_status, position_action, reason_codes, structured_decision,
                 danelfin_score, danelfin_signal, danelfin_details,
                 model_decision, candidate_action, candidate_type, setup_evidence, gate_results, rejection_reasons, final_decision,
-                decision_reasoning, test_decision
+                decision_reasoning, test_decision,
+                credit_cohort, sector_credit_regime, sector_oas_bps, sector_oas_20d_change_bps,
+                dollar_index, dollar_valuation_regime, macro_confidence_delta
             ))
 
             signal_id = cursor.lastrowid

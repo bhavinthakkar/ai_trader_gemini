@@ -1250,6 +1250,23 @@ with tab2:
 
                 st.subheader("🌐 Macro Economy (FRED) & CFTC COT")
                 st.write(stock_data.get("macro_data") or stock_data.get("marco_data") or "No macro summary available.")
+                cohort_val = stock_data.get("credit_cohort")
+                credit_reg = stock_data.get("sector_credit_regime")
+                oas_bps = stock_data.get("sector_oas_bps")
+                oas_d20 = stock_data.get("sector_oas_20d_change_bps")
+                usd_idx = stock_data.get("dollar_index")
+                usd_reg = stock_data.get("dollar_valuation_regime")
+                macro_delta = stock_data.get("macro_confidence_delta")
+                if cohort_val or credit_reg or usd_reg:
+                    oas_str = f"{oas_bps:.0f} bps" if isinstance(oas_bps, (int, float)) else "N/A"
+                    d20_str = f" ({oas_d20:+.0f} bps 20d)" if isinstance(oas_d20, (int, float)) else ""
+                    usd_str = f"{usd_idx:.2f}" if isinstance(usd_idx, (int, float)) else "N/A"
+                    delta_str = f"{macro_delta:+.2f}" if isinstance(macro_delta, (int, float)) else "0.00"
+                    st.caption(
+                        f"Sector credit ({cohort_val or 'N/A'}): {credit_reg or 'N/A'} | "
+                        f"OAS: {oas_str}{d20_str} | USD valuation: {usd_str} ({usd_reg or 'UNKNOWN'}) | "
+                        f"Confidence overlay: {delta_str}"
+                    )
 
                 st.subheader("📰 Today's News Catalysts")
                 st.write(stock_data.get("news") or "No news catalyst summary reported.")
