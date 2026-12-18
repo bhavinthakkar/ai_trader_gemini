@@ -1,5 +1,6 @@
 import os
 import io
+import copy
 import time
 import requests
 import numpy as np
@@ -81,6 +82,8 @@ class MacroDataAgent:
         """
         Fetches the latest value, date, 5d/20d deltas, and 1Y distribution stats for a single FRED series.
         """
+        short_fallback = None
+
         # 1. Primary: Native Gloomberb FRED CLI terminal engine
         try:
             from gloomberb_service import GloomberbService
@@ -90,7 +93,10 @@ class MacroDataAgent:
                 valid_obs = [item for item in obs if item.get("value") is not None and str(item.get("value")) != "."]
                 if valid_obs:
                     vals = [float(item["value"]) for item in valid_obs]
-                    return series_id, self._summarize_series(vals, str(valid_obs[0].get("date")))
+                    summary = self._summarize_series(vals, str(valid_obs[0].get("date")))
+                    if len(vals) >= 60:
+                        return series_id, summary
+                    short_fallback = short_fallback or summary
         except Exception as e:
             print(f"[MacroDataAgent] Gloomberb FRED series warning for {series_id}: {e}")
 
@@ -108,7 +114,10 @@ class MacroDataAgent:
                     valid_obs = [item for item in obs if item.get("value") and item.get("value") != "."]
                     if valid_obs:
                         vals = [float(item["value"]) for item in valid_obs]
-                        return series_id, self._summarize_series(vals, str(valid_obs[0].get("date")))
+                        summary = self._summarize_series(vals, str(valid_obs[0].get("date")))
+                        if len(vals) >= 60:
+                            return series_id, summary
+                        short_fallback = short_fallback or summary
             except Exception as e:
                 print(f"[MacroDataAgent] FRED API error for {series_id}: {e}")
 
@@ -128,7 +137,7 @@ class MacroDataAgent:
         except Exception as e:
             print(f"[MacroDataAgent] Public FRED CSV fetch error for {series_id}: {e}")
 
-        return series_id, None
+        return series_id, short_fallback
 
     def fetch_market_credit_and_dollar(self) -> Dict[str, Any]:
         """Fetches DXY and credit ETF (HYG/LQD/IEF) 1Y series via yfinance with safe fallback."""
@@ -251,7 +260,7 @@ class MacroDataAgent:
         now = time.time()
         if MacroDataAgent._cache and (now - MacroDataAgent._cache_timestamp) < MacroDataAgent.CACHE_DURATION:
             print("[MacroDataAgent] Returning cached macro & CFTC data.")
-            return MacroDataAgent._cache
+            return copy.deepcopy(MacroDataAgent._cache)
 
         print("[MacroDataAgent] Gathering FRED & CFTC macro intelligence...")
 
@@ -429,7 +438,7 @@ class MacroDataAgent:
             "summary": summary
         }
 
-        MacroDataAgent._cache = result
+        MacroDataAgent._cache = copy.deepcopy(result)
         MacroDataAgent._cache_timestamp = now
         print("[MacroDataAgent] Macro data successfully collected.")
 

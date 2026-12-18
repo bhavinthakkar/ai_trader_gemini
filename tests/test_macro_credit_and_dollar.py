@@ -142,3 +142,38 @@ def test_macro_agent_yfinance_failure_falls_back_to_fred_dtwexbgs(monkeypatch):
     assert dv["index_level"] == pytest.approx(115.0, abs=1e-4)
     assert dv["valuation_regime"] == "CHEAP"
     assert dv["trend_regime"] == "WEAKENING"
+
+
+def test_macro_agent_cache_returns_copy_and_cannot_be_mutated_across_callers(monkeypatch):
+    """Mutating a returned macro_data dict must not pollute MacroDataAgent._cache for subsequent calls."""
+    fake_series = {"DGS10": {"date": "2026-12-17", "value": 4.20, "change_5d": 0.0, "change_20d": 0.0, "percentile_1y": 50.0, "zscore_1y": 0.0}}
+    agent = MacroDataAgent()
+    monkeypatch.setattr(agent, "fetch_single_fred_series", lambda sid: (sid, fake_series.get(sid)))
+    monkeypatch.setattr(agent, "fetch_cftc_cot", lambda: {"status": "Success", "summary": "CFTC ok"})
+    monkeypatch.setattr(agent, "fetch_market_credit_and_dollar", lambda: {"dxy": None, "hyg_vs_lqd_pct": None, "lqd_vs_ief_pct": None})
+
+    first = agent.analyze()
+    first["sector_credit_eval"] = {"symbol": "CRWV", "cohort": "Neocloud / AI Data Center"}
+
+    second = agent.analyze()
+    assert "sector_credit_eval" not in second
+
+
+def test_fred_tier1_short_history_falls_back_to_csv(monkeypatch):
+    """If Tier 1 gloomberb fred returns < 60 rows, fetch_single_fred_series falls through for full 1Y stats."""
+    short_obs = [{"date": f"2026-12-{17 - i:02d}", "value": 3.50 - i * 0.01} for i in range(10)]
+    monkeypatch.setattr("gloomberb_service.GloomberbService.fetch_fred_series", lambda self, s: short_obs)
+
+    dates = pd.date_range("2025-11-01", periods=260, freq="D").strftime("%Y-%m-%d").tolist()
+    vals = [f"{1.0 + i * 0.01:.2f}" for i in range(260)]
+    csv_text = "observation_date,BAMLH0A0HYM2\n" + "\n".join(f"{d},{v}" for d, v in zip(dates, vals))
+    monkeypatch.setattr(
+        "macro_agent.requests.get",
+        lambda *a, **kw: type("R", (), {"status_code": 200, "text": csv_text})(),
+    )
+
+    agent = MacroDataAgent()
+    agent.fred_api_key = ""
+    _, info = agent.fetch_single_fred_series("BAMLH0A0HYM2")
+    assert info["change_20d"] == pytest.approx(0.20, abs=1e-6)
+    assert info["percentile_1y"] == pytest.approx(100.0, abs=1e-6)

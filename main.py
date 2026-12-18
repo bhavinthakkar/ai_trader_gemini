@@ -66,6 +66,7 @@ from quant.entry_setups import (
     PullbackSetupResult,
     evaluate_pullback_setup,
 )
+from quant.compliance_gates import GatedConfidenceGate
 from quant.sector_credit import evaluate_sector_credit_and_dollar
 
 _POLICY = load_policy_config()
@@ -388,7 +389,7 @@ def normalize_master_trader_json(
         except Exception:
             raw_sector = None
     existing_eval = macro_data.get("sector_credit_eval") if isinstance(macro_data.get("sector_credit_eval"), dict) else None
-    if existing_eval and existing_eval.get("cohort"):
+    if existing_eval and existing_eval.get("cohort") and str(existing_eval.get("symbol") or "").strip().upper() == str(stock).strip().upper():
         sector_credit_eval = existing_eval
     else:
         sector_credit_eval = evaluate_sector_credit_and_dollar(
@@ -407,22 +408,19 @@ def normalize_master_trader_json(
         "exempt_non_usd": bool(sector_credit_eval.get("exempt_non_usd")),
     }
 
-    # Mechanistic confidence: a function of composite decisiveness, pillar agreement,
-    # and data completeness -- NOT the model's stated number. Deterministic pillars are
-    # authoritative for confidence. A HOLD never carries high conviction, so cap it.
+    # Mechanistic confidence: unified with Gate 5 (GatedConfidenceGate) so policy weights,
+    # dispersion metric, and macro overlay align identically across pre-gate and post-gate stages.
     conf_composite = decision_composite
-    confidence = gated_confidence(
-        conf_composite,
-        pillar_scores,
-        data_completeness,
+    confidence, _ = GatedConfidenceGate.calculate_confidence(
+        composite_score=conf_composite,
+        pillar_scores=pillar_scores,
+        data_completeness=data_completeness,
         decision=decision,
+        policy=active_policy,
+        is_certified_dip_buy=False,
         raw_macro_score=raw_macro_score,
-        max_macro_boost=float(sector_credit_eval.get("max_confidence_boost", 0.08)),
-        max_macro_haircut=float(sector_credit_eval.get("max_confidence_haircut", 0.08)),
         macro_confidence_context=macro_ctx,
     )
-    if decision == "HOLD":
-        confidence = round(min(confidence, 0.60), 2)
 
     price_v = _to_float(m_data.get("current_price"), 0.0)
     atr_v = _to_float(m_data.get("atr"), 0.0)
@@ -1049,30 +1047,20 @@ def normalize_master_trader_json(
     else:
         decision_origin = "QUANT_DETERMINISTIC"
 
+    confidence, conf_meta = GatedConfidenceGate.calculate_confidence(
+        composite_score=conf_composite,
+        pillar_scores=pillar_scores,
+        data_completeness=data_completeness,
+        decision=final_decision,
+        policy=active_policy,
+        is_certified_dip_buy=bool(catalyst_path),
+        raw_macro_score=raw_macro_score,
+        macro_confidence_context=macro_ctx,
+    )
     if final_decision == "HOLD":
-        confidence = round(min(confidence, active_policy.signal_strength.hold_ceiling), 2)
         effective_macro_delta = 0.0
     else:
-        ss_final = calculate_signal_strength(
-            composite_score=conf_composite,
-            pillar_scores=pillar_scores,
-            data_completeness=data_completeness,
-            decision=final_decision,
-            raw_macro_score=raw_macro_score,
-            max_macro_boost=float(sector_credit_eval.get("max_confidence_boost", 0.08)),
-            max_macro_haircut=float(sector_credit_eval.get("max_confidence_haircut", 0.08)),
-            macro_confidence_context=macro_ctx,
-        )
-        confidence = ss_final.signal_strength
-        effective_macro_delta = float(ss_final.metrics.get("macro_confidence_delta", 0.0) or 0.0)
-        if catalyst_path and confidence < active_policy.dip_buy.catalyst_confidence_ceiling:
-            confidence = round(
-                min(
-                    confidence + active_policy.dip_buy.catalyst_confidence_boost,
-                    active_policy.dip_buy.catalyst_confidence_ceiling,
-                ),
-                2,
-            )
+        effective_macro_delta = float(conf_meta.get("macro_confidence_delta", 0.0) or 0.0)
         if final_decision in ("BUY", "DEEP BUY") and analyst_rr is not None and analyst_rr < 1.0:
             confidence = round(max(0.50, confidence - 0.10), 2)
 
@@ -1518,6 +1506,7 @@ def main():
             # 3. Gloomberb Data Source Stream (News, Filings, Financials, Options, Insiders, Peer Valuation)
             gloomberb_payload = gloomberb_service.get_all_gloomberb_data(symbol)
             if macro_data:
+                macro_data = dict(macro_data)
                 macro_econ = gloomberb_payload.setdefault("macro_econ", {})
                 iro = macro_econ.setdefault("interest_rate_outlook", {})
                 if iro.get("yield_10y") in ["N/A", None] and macro_data.get("us_10y_yield") != "N/A":

@@ -171,3 +171,20 @@ def test_gics_sectors_and_dollar_sensitivity_mapping():
     assert util["dollar_score"] > 0.0
     cohort_info = resolve_credit_cohort("XOM", "Energy", currency="USD")
     assert cohort_info["debt_tier"] == "HY"
+
+
+def test_extra_eu_suffixes_and_malformed_financials_payload():
+    res_hm = evaluate_sector_credit_and_dollar("SAP.HM", "Information Technology", macro_data={}, m_data={})
+    assert res_hm["currency"] == "EUR"
+    assert res_hm["exempt_non_usd"] is True
+    assert res_hm["symbol"] == "SAP.HM"
+
+    res_bad_fin = evaluate_sector_credit_and_dollar(
+        "NVDA",
+        "Information Technology",
+        macro_data={"credit_spreads": {"IG": {"value_bps": 80.0, "change_20d_bps": -10.0}}},
+        m_data={"currency": "USD"},
+        gloomberb_payload={"financials": "N/A"},
+    )
+    assert res_bad_fin["symbol"] == "NVDA"
+    assert res_bad_fin["stress_capped"] is False

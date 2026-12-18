@@ -308,6 +308,84 @@ class TestAuthoritativeDecisionContract(unittest.TestCase):
         self.assertEqual(res_hold["macro_confidence_delta"], 0.0)
         self.assertLessEqual(res_hold["confidence"], 0.60)
 
+    def test_stale_sector_credit_eval_from_another_symbol_is_ignored(self):
+        """A sector_credit_eval belonging to CRWV must never be reused for ASML.DE or JPM."""
+        contaminated_macro = {
+            "sector_credit_eval": {
+                "symbol": "CRWV",
+                "cohort": "Neocloud / AI Data Center",
+                "sector": "Information Technology",
+                "currency": "USD",
+                "exempt_non_usd": False,
+                "debt_tier": "HY",
+                "usd_sensitivity": "MODERATE_HEADWIND",
+                "sector_credit_regime": "IMPROVING",
+                "dollar_valuation_regime": "FAIR",
+                "raw_macro_score": 1.0,
+                "max_confidence_boost": 0.08,
+                "max_confidence_haircut": 0.08,
+            },
+            "credit_spreads": {
+                "IG": {"value_bps": 85.0, "change_20d_bps": -5.0},
+                "HY": {"value_bps": 310.0, "change_20d_bps": -30.0},
+            },
+            "dollar_valuation": {"index_level": 103.0, "percentile_1y": 45.0, "change_20d_pct": -0.5, "valuation_regime": "FAIR", "trend_regime": "STABLE"},
+        }
+        raw_buy = {
+            "stock": "ASML.DE",
+            "decision": "BUY",
+            "primary_driver": "QUANT_STRUCTURE",
+            "confidence": 0.80,
+            "buy_score": 0.85,
+            "hold_score": 0.10,
+            "sell_score": 0.05,
+            "data_completeness": 0.95,
+        }
+        m_eu = dict(self.base_m_data, sector="Information Technology")
+        res_eu = normalize_master_trader_json(raw_buy, "ASML.DE", m_eu, contaminated_macro, {})
+        self.assertEqual(res_eu["sector_credit_regime"], "EXEMPT_NON_USD")
+        self.assertEqual(res_eu["macro_confidence_delta"], 0.0)
+
+    def test_gate_forced_hold_drops_pre_gate_directional_macro_delta(self):
+        """Gate-downgraded HOLD must recompute confidence without negative or positive pre-gate macro delta."""
+        widen_macro = {
+            "credit_spreads": {
+                "HY": {"value_bps": 450.0, "change_20d_bps": 40.0},
+                "etf_excess_20d": {"hyg_vs_lqd_pct": -3.0},
+            },
+            "dollar_valuation": {
+                "index_level": 109.0,
+                "percentile_1y": 95.0,
+                "change_20d_pct": 3.0,
+                "valuation_regime": "RICH",
+                "trend_regime": "STRENGTHENING",
+            },
+        }
+        raw_buy = {
+            "stock": "CRWV",
+            "decision": "BUY",
+            "primary_driver": "QUANT_STRUCTURE",
+            "confidence": 0.80,
+            "buy_score": 0.80,
+            "hold_score": 0.10,
+            "sell_score": 0.10,
+            "data_completeness": 0.95,
+        }
+        m_weak = dict(self.base_m_data, sector="Information Technology", currency="USD")
+        m_weak["deterministic_5pillar_scores"] = {
+            "composite_quantitative_score": 55.0,
+            "trend_score": 55.0,
+            "sector_relative_score": 55.0,
+            "market_alpha_score": 55.0,
+            "valuation_history_score": 55.0,
+            "peer_valuation_score": 55.0,
+        }
+        res_no_macro = normalize_master_trader_json(raw_buy, "CRWV", m_weak, {}, {})
+        res_widen = normalize_master_trader_json(raw_buy, "CRWV", m_weak, widen_macro, {})
+        self.assertEqual(res_widen["decision"], "HOLD")
+        self.assertEqual(res_widen["macro_confidence_delta"], 0.0)
+        self.assertEqual(res_widen["confidence"], res_no_macro["confidence"])
+
 
 if __name__ == "__main__":
     unittest.main()

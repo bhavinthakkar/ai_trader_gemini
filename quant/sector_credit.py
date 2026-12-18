@@ -21,6 +21,11 @@ _NON_US_EXCHANGE_CURRENCIES: Dict[str, str] = {
     ".MU": "EUR",
     ".HA": "EUR",
     ".TG": "EUR",
+    ".HM": "EUR",
+    ".DU": "EUR",
+    ".BE": "EUR",
+    ".SG": "EUR",
+    ".LS": "EUR",
     ".F": "EUR",
     ".PA": "EUR",
     ".AS": "EUR",
@@ -112,8 +117,10 @@ def _extract_leverage_metrics(
     m_data: Optional[Dict[str, Any]] = None,
     gloomberb_payload: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[float], Optional[float]]:
-    ratios = ((gloomberb_payload or {}).get("financials") or {}).get("key_ratios") or {}
-    m = m_data or {}
+    fin_block = gloomberb_payload.get("financials") if isinstance(gloomberb_payload, dict) else None
+    raw_ratios = fin_block.get("key_ratios") if isinstance(fin_block, dict) else None
+    ratios = raw_ratios if isinstance(raw_ratios, dict) else {}
+    m = m_data if isinstance(m_data, dict) else {}
     nd_ebitda = _to_float(ratios.get("net_debt_to_ebitda"))
     if nd_ebitda is None:
         nd_ebitda = _to_float(m.get("net_debt_to_ebitda"))
@@ -205,6 +212,7 @@ def evaluate_sector_credit_and_dollar(
     dollar_trend_regime = str(dv.get("trend_regime") or "UNKNOWN")
 
     base_out: Dict[str, Any] = {
+        "symbol": str(symbol or "").strip().upper(),
         "cohort": cohort["cohort"],
         "sector": cohort["sector"],
         "currency": cohort["currency"],
