@@ -766,8 +766,13 @@ class GatedConfidenceGate:
         decision: str = "BUY",
         policy: Optional[TradingPolicy] = None,
         is_certified_dip_buy: bool = False,
+        raw_macro_score: float = 0.0,
+        macro_confidence_context: Optional[Dict[str, Any]] = None,
     ) -> Tuple[float, Dict[str, Any]]:
         active_policy = policy or get_default_policy()
+        smc = getattr(active_policy, "sector_macro_confidence", None)
+        max_boost = float(getattr(smc, "max_confidence_boost", 0.08)) if (smc is None or getattr(smc, "enabled", True)) else 0.0
+        max_haircut = float(getattr(smc, "max_confidence_haircut", 0.08)) if (smc is None or getattr(smc, "enabled", True)) else 0.0
         weights = SignalStrengthWeights(
             weight_decisiveness=active_policy.signal_strength.weight_decisiveness,
             weight_agreement=active_policy.signal_strength.weight_agreement,
@@ -789,6 +794,10 @@ class GatedConfidenceGate:
             method=CombinationMethod(active_policy.signal_strength.combination_method),
             dispersion_metric=DispersionMetric(active_policy.signal_strength.dispersion_metric),
             is_certified_dip_buy=is_certified_dip_buy,
+            raw_macro_score=raw_macro_score,
+            max_macro_boost=max_boost,
+            max_macro_haircut=max_haircut,
+            macro_confidence_context=macro_confidence_context,
         )
         meta = {
             "composite": float(composite_score) if composite_score is not None else 50.0,
@@ -799,6 +808,8 @@ class GatedConfidenceGate:
             "completeness": res.data_completeness,
             "edge_strength": res.metrics.get("edge_strength", 0.0),
             "raw_confidence": res.raw_signal_strength,
+            "pre_macro_confidence": round(max(0.0, min(1.0, res.raw_signal_strength)), 2),
+            "macro_confidence_delta": res.metrics.get("macro_confidence_delta", 0.0),
             "final_confidence": res.signal_strength,
             "signal_strength": res.signal_strength,
             "is_calibrated_probability": res.is_calibrated_probability,
@@ -806,6 +817,10 @@ class GatedConfidenceGate:
             "calibration_status": res.calibration_status,
             "is_certified_dip_buy": is_certified_dip_buy,
         }
+        if isinstance(macro_confidence_context, dict):
+            for ctx_k, ctx_v in macro_confidence_context.items():
+                if ctx_k not in meta:
+                    meta[ctx_k] = ctx_v
         return res.signal_strength, meta
 
     @classmethod
@@ -818,6 +833,8 @@ class GatedConfidenceGate:
         policy: Optional[TradingPolicy] = None,
         is_certified_dip_buy: bool = False,
         candidate_type: Optional[str] = None,
+        raw_macro_score: float = 0.0,
+        macro_confidence_context: Optional[Dict[str, Any]] = None,
     ) -> GateResult:
         active_policy = policy or get_default_policy()
         c_type = str(candidate_type or "").upper()
@@ -836,6 +853,8 @@ class GatedConfidenceGate:
             decision=candidate_decision,
             policy=active_policy,
             is_certified_dip_buy=is_dislocation,
+            raw_macro_score=raw_macro_score,
+            macro_confidence_context=macro_confidence_context,
         )
 
         metrics = dict(meta)
@@ -867,14 +886,15 @@ class GatedConfidenceGate:
                 metrics=metrics,
             )
 
-        # Empirical threshold verification
-        if conf < min_thresh:
+        # Empirical threshold verification strictly against pre-macro confidence (no Gate 5 flips)
+        pre_macro_conf = meta["pre_macro_confidence"]
+        if pre_macro_conf < min_thresh:
             return GateResult(
                 gate_name="5. Gated Confidence",
                 passed=False,
                 status=GateStatus.FAIL,
                 reason_code="CONFIDENCE_TOO_LOW",
-                message=f"Gated confidence {conf:.2f} < empirically justified threshold {min_thresh:.2f}.",
+                message=f"Gated confidence {pre_macro_conf:.2f} < empirically justified threshold {min_thresh:.2f}.",
                 metrics=metrics,
             )
 
@@ -882,7 +902,7 @@ class GatedConfidenceGate:
             gate_name="5. Gated Confidence",
             passed=True,
             status=GateStatus.PASS,
-            message=f"Gated confidence {conf:.2f} satisfies empirical threshold {min_thresh:.2f}.",
+            message=f"Gated confidence {pre_macro_conf:.2f} satisfies empirical threshold {min_thresh:.2f} (final {conf:.2f}).",
             metrics=metrics,
         )
 

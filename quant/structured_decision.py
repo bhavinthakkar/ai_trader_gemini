@@ -604,6 +604,8 @@ class StructuredDecisionEngine:
         model_decision: Optional[str] = None,
         setup_evidence: Optional[Dict[str, Any]] = None,
         is_extreme_volatility: bool = False,
+        raw_macro_score: float = 0.0,
+        macro_confidence_context: Optional[Dict[str, Any]] = None,
     ) -> StructuredDecision:
         cand_dec = str(candidate_action or candidate_decision).strip().upper()
         eff_cand_action = cand_dec
@@ -647,6 +649,8 @@ class StructuredDecisionEngine:
             mandate=mandate,
             candidate_type=eff_cand_type,
             is_extreme_volatility=is_extreme_volatility,
+            raw_macro_score=raw_macro_score,
+            macro_confidence_context=macro_confidence_context,
         )
 
         if eff_model_decision:
@@ -711,6 +715,8 @@ class StructuredDecisionEngine:
         mandate: Optional[Any] = None,
         candidate_type: Optional[str] = None,
         is_extreme_volatility: bool = False,
+        raw_macro_score: float = 0.0,
+        macro_confidence_context: Optional[Dict[str, Any]] = None,
     ) -> StructuredDecision:
         """
         Evaluates the trade setup across all mandatory compliance gates and derives
@@ -1277,6 +1283,8 @@ class StructuredDecisionEngine:
                 policy=self.policy,
                 is_certified_dip_buy=is_certified_dip_buy,
                 candidate_type=candidate_type,
+                raw_macro_score=raw_macro_score,
+                macro_confidence_context=macro_confidence_context,
             )
             if not g5.passed:
                 failed_gates.append(StandardGateName.CONFIDENCE_HURDLE)
@@ -1318,7 +1326,7 @@ class StructuredDecisionEngine:
                 )
                 sizing_metrics = sizing_res.to_dict()
 
-            cert_metrics = {"certified": True}
+            cert_metrics = {"certified": True, "confidence_details": dict(g5.metrics)}
             if sizing_metrics:
                 cert_metrics["position_sizing"] = sizing_metrics
 
@@ -1464,6 +1472,8 @@ class StructuredDecisionEngine:
                 policy=self.policy,
                 is_certified_dip_buy=is_certified_ext_sell,
                 candidate_type=candidate_type,
+                raw_macro_score=raw_macro_score,
+                macro_confidence_context=macro_confidence_context,
             )
             if not g5_s.passed:
                 failed_gates.append(StandardGateName.CONFIDENCE_HURDLE)
@@ -1504,7 +1514,7 @@ class StructuredDecisionEngine:
                 )
                 sizing_metrics_s = sizing_res_s.to_dict()
 
-            cert_metrics_s = {"certified": True}
+            cert_metrics_s = {"certified": True, "confidence_details": dict(g5_s.metrics)}
             if sizing_metrics_s:
                 cert_metrics_s["position_sizing"] = sizing_metrics_s
 
@@ -1579,6 +1589,8 @@ def build_structured_decision(
     model_decision: Optional[str] = None,
     setup_evidence: Optional[Dict[str, Any]] = None,
     is_extreme_volatility: bool = False,
+    raw_macro_score: float = 0.0,
+    macro_confidence_context: Optional[Dict[str, Any]] = None,
 ) -> StructuredDecision:
     """Convenience helper to evaluate and build a StructuredDecision."""
     engine = StructuredDecisionEngine(policy)
@@ -1619,4 +1631,6 @@ def build_structured_decision(
         model_decision=model_decision,
         setup_evidence=setup_evidence,
         is_extreme_volatility=is_extreme_volatility,
+        raw_macro_score=raw_macro_score,
+        macro_confidence_context=macro_confidence_context,
     )

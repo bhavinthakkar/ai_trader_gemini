@@ -262,6 +262,10 @@ class SignalStrengthEngine:
         method: CombinationMethod = CombinationMethod.HIERARCHICAL_GATED,
         dispersion_metric: DispersionMetric = DispersionMetric.MAD,
         is_certified_dip_buy: bool = False,
+        raw_macro_score: float = 0.0,
+        max_macro_boost: float = 0.08,
+        max_macro_haircut: float = 0.08,
+        macro_confidence_context: Optional[Dict[str, Any]] = None,
     ) -> SignalStrengthResult:
         """
         Combines Decisiveness (D), Pillar Agreement (A), and Data Completeness (C).
@@ -334,9 +338,35 @@ class SignalStrengthEngine:
                 self.weights.catalyst_confidence_ceiling,
             )
 
+        # Bounded sector-credit & USD valuation confidence adjustment (post-raw, pre-HOLD cap)
+        dec_upper = str(decision).upper() if decision is not None else "HOLD"
+        try:
+            macro_val = float(raw_macro_score or 0.0)
+            if math.isnan(macro_val) or math.isinf(macro_val):
+                macro_val = 0.0
+        except (TypeError, ValueError):
+            macro_val = 0.0
+        macro_val = max(-1.0, min(1.0, macro_val))
+
+        if dec_upper in ("BUY", "DEEP BUY", "DEEP_BUY", "DIP BUY", "DIP_BUY"):
+            aligned_macro = macro_val
+        elif dec_upper in ("SELL", "BOOK PROFIT", "BOOK_PROFIT", "TAKE PROFIT", "TAKE_PROFIT"):
+            aligned_macro = -macro_val
+        else:
+            aligned_macro = 0.0
+
+        boost_cap = max(0.0, float(max_macro_boost))
+        haircut_cap = max(0.0, float(max_macro_haircut))
+        if aligned_macro > 0.0:
+            macro_delta = round(min(boost_cap, aligned_macro * boost_cap), 4)
+        elif aligned_macro < 0.0:
+            macro_delta = round(max(-haircut_cap, aligned_macro * haircut_cap), 4)
+        else:
+            macro_delta = 0.0
+
         # Cap neutral / non-directional HOLD signals
-        final_signal = raw_signal
-        if isinstance(decision, str) and decision.upper() == "HOLD":
+        final_signal = raw_signal + macro_delta
+        if dec_upper == "HOLD":
             final_signal = min(final_signal, self.weights.hold_ceiling)
 
         rounded_signal = round(max(0.0, min(1.0, final_signal)), 2)
@@ -350,6 +380,8 @@ class SignalStrengthEngine:
             "edge_strength": round(edge_strength, 4),
             "base_signal": round(base_signal, 4),
             "raw_signal": round(raw_signal, 4),
+            "pre_macro_signal_strength": round(raw_signal, 4),
+            "macro_confidence_delta": macro_delta,
             "final_signal": rounded_signal,
             "is_certified_dip_buy": is_certified_dip_buy,
             "catalyst_confidence_boost": self.weights.catalyst_confidence_boost if is_certified_dip_buy else 0.0,
@@ -357,6 +389,10 @@ class SignalStrengthEngine:
             "combination_method": method.value,
             "dispersion_metric": dispersion_metric.value,
         }
+        if isinstance(macro_confidence_context, dict):
+            for ctx_k, ctx_v in macro_confidence_context.items():
+                if ctx_k not in metrics:
+                    metrics[ctx_k] = ctx_v
 
         return SignalStrengthResult(
             signal_strength=rounded_signal,
@@ -386,6 +422,10 @@ def calculate_signal_strength(
     method: CombinationMethod = CombinationMethod.HIERARCHICAL_GATED,
     dispersion_metric: DispersionMetric = DispersionMetric.MAD,
     is_certified_dip_buy: bool = False,
+    raw_macro_score: float = 0.0,
+    max_macro_boost: float = 0.08,
+    max_macro_haircut: float = 0.08,
+    macro_confidence_context: Optional[Dict[str, Any]] = None,
 ) -> SignalStrengthResult:
     """Convenience wrapper for SignalStrengthEngine calculation."""
     engine = SignalStrengthEngine(weights)
@@ -397,4 +437,8 @@ def calculate_signal_strength(
         method=method,
         dispersion_metric=dispersion_metric,
         is_certified_dip_buy=is_certified_dip_buy,
+        raw_macro_score=raw_macro_score,
+        max_macro_boost=max_macro_boost,
+        max_macro_haircut=max_macro_haircut,
+        macro_confidence_context=macro_confidence_context,
     )

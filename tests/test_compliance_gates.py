@@ -478,6 +478,36 @@ class TestComplianceGatesSemantics(unittest.TestCase):
         self.assertFalse(res_weak.passed)
         self.assertEqual(res_weak.reason_code, "CONFIDENCE_TOO_LOW")
 
+    def test_gate5_checks_pre_macro_confidence_and_never_flips_borderline_trades(self):
+        """Gate 5 evaluates min_thresh against pre-macro confidence while reporting post-macro final confidence."""
+        # S = 56.5 -> pre-macro ~0.62 (< 0.65); +0.08 boost -> 0.70, MUST STILL FAIL Gate 5
+        weak_pillars = {k: 56.5 for k in ["trend", "sector", "alpha", "valuation_history", "peer_valuation"]}
+        res_fail = GatedConfidenceGate.evaluate(
+            candidate_decision="BUY",
+            composite_score=56.5,
+            pillar_scores=weak_pillars,
+            data_completeness=1.0,
+            policy=self.policy,
+            raw_macro_score=1.0,
+            macro_confidence_context={"cohort": "Neocloud / AI Data Center"},
+        )
+        self.assertFalse(res_fail.passed)
+        self.assertEqual(res_fail.reason_code, "CONFIDENCE_TOO_LOW")
+        self.assertEqual(res_fail.metrics["final_confidence"], 0.70)
+
+        # S = 64.0 -> pre-macro ~0.67 (>= 0.65); -0.08 haircut -> 0.59, MUST STILL PASS Gate 5
+        pass_pillars = {k: 64.0 for k in ["trend", "sector", "alpha", "valuation_history", "peer_valuation"]}
+        res_pass = GatedConfidenceGate.evaluate(
+            candidate_decision="BUY",
+            composite_score=64.0,
+            pillar_scores=pass_pillars,
+            data_completeness=1.0,
+            policy=self.policy,
+            raw_macro_score=-1.0,
+        )
+        self.assertTrue(res_pass.passed)
+        self.assertEqual(res_pass.metrics["final_confidence"], 0.59)
+
     # -------------------------------------------------------------------------
     # 6. Unified Compliance Engine Orchestration
     # -------------------------------------------------------------------------

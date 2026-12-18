@@ -282,6 +282,51 @@ class TestSignalStrengthFormalization(unittest.TestCase):
         self.assertEqual(dict_rep["label"], "SIGNAL_STRENGTH")
         self.assertFalse(dict_rep["is_calibrated_probability"])
 
+    def test_macro_score_sign_aligns_with_buy_sell_hold(self):
+        """Positive raw_macro_score lifts BUY, trims SELL, and is zeroed for HOLD."""
+        pillars = {k: 70.0 for k in ["trend", "sector", "alpha", "valuation_history", "peer_valuation"]}
+        base = self.engine.calculate(
+            composite_score=70.0,
+            pillar_scores=pillars,
+            data_completeness=1.0,
+            decision="BUY",
+        )
+        res_buy = self.engine.calculate(
+            composite_score=70.0,
+            pillar_scores=pillars,
+            data_completeness=1.0,
+            decision="BUY",
+            raw_macro_score=1.0,
+            max_macro_boost=0.08,
+            max_macro_haircut=0.08,
+            macro_confidence_context={"cohort": "Neocloud / AI Data Center"},
+        )
+        self.assertEqual(res_buy.metrics["macro_confidence_delta"], 0.08)
+        self.assertEqual(res_buy.signal_strength, round(min(1.0, base.raw_signal_strength + 0.08), 2))
+        self.assertEqual(res_buy.metrics["cohort"], "Neocloud / AI Data Center")
+
+        res_sell = self.engine.calculate(
+            composite_score=30.0,
+            pillar_scores={k: 30.0 for k in pillars},
+            data_completeness=1.0,
+            decision="SELL",
+            raw_macro_score=1.0,
+            max_macro_boost=0.08,
+            max_macro_haircut=0.08,
+        )
+        self.assertEqual(res_sell.metrics["macro_confidence_delta"], -0.08)
+        self.assertEqual(res_sell.signal_strength, round(max(0.0, res_sell.raw_signal_strength - 0.08), 2))
+
+        res_hold = self.engine.calculate(
+            composite_score=90.0,
+            pillar_scores={k: 90.0 for k in pillars},
+            data_completeness=1.0,
+            decision="HOLD",
+            raw_macro_score=1.0,
+        )
+        self.assertEqual(res_hold.metrics["macro_confidence_delta"], 0.0)
+        self.assertLessEqual(res_hold.signal_strength, 0.60)
+
 
 if __name__ == "__main__":
     unittest.main()
