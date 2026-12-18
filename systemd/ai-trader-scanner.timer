@@ -1,12 +1,11 @@
 [Unit]
-Description=Trigger AI Trader Market Scan Every 2 Hours on Weekdays
+Description=Trigger AI Trader Market Scan During Weekdays
 
 [Timer]
-# Run 5 minutes after boot, then every 2 hours
-OnBootSec=5min
-OnUnitActiveSec=2h
-# Catch up if Raspberry Pi was off during a scheduled run
-Persistent=true
+# Run 4x/day on weekdays instead of every 2h 24/7 or immediately on boot
+OnCalendar=Mon..Fri *-*-* 09,13,17,21:00:00
+RandomizedDelaySec=2min
+Persistent=false
 
 [Install]
 WantedBy=timers.target

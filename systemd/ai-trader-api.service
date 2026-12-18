@@ -7,6 +7,14 @@ Wants=network-online.target
 Type=simple
 User={{USER}}
 WorkingDirectory={{PROJECT_DIR}}
+Nice=5
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=NUMEXPR_NUM_THREADS=2
+Environment=TORCH_NUM_THREADS=2
+Environment=FASTEMBED_THREADS=2
+Environment=TOKENIZERS_PARALLELISM=false
 ExecStart={{PROJECT_DIR}}/venv/bin/uvicorn api:app --host 0.0.0.0 --port 8000
 Restart=always
 RestartSec=10

@@ -4,6 +4,11 @@ import math
 import json
 import threading
 import datetime
+
+from runtime_limits import apply_cpu_thread_limits
+
+apply_cpu_thread_limits()
+
 import numpy as np
 from collections import Counter
 from collections.abc import Mapping
@@ -14,14 +19,29 @@ _EMBED_MODEL_LOCK = threading.Lock()
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*")
 
 
-def _get_shared_embed_model(model_name: str = "BAAI/bge-small-en-v1.5") -> "TextEmbedding":
+def _get_shared_embed_model(
+    model_name: str = "BAAI/bge-small-en-v1.5",
+    threads: Optional[int] = None,
+) -> "TextEmbedding":
     """Return a cached FastEmbed TextEmbedding instance to avoid reloading ONNX weights."""
+    eff_threads = max(1, int(threads if threads is not None else os.getenv("FASTEMBED_THREADS", "2")))
+    cache_key = f"{model_name}::threads={eff_threads}"
     with _EMBED_MODEL_LOCK:
-        model = _EMBED_MODEL_CACHE.get(model_name)
+        model = _EMBED_MODEL_CACHE.get(cache_key)
         if model is None:
-            print(f"[Metadata-Hybrid RAG] Loading FastEmbed {model_name} 384-dim dense embedding model...")
-            model = TextEmbedding(model_name=model_name)
-            _EMBED_MODEL_CACHE[model_name] = model
+            print(
+                f"[Metadata-Hybrid RAG] Loading FastEmbed {model_name} 384-dim dense embedding model "
+                f"(threads={eff_threads})..."
+            )
+            try:
+                model = TextEmbedding(
+                    model_name=model_name,
+                    threads=eff_threads,
+                    local_files_only=True,
+                )
+            except Exception:
+                model = TextEmbedding(model_name=model_name, threads=eff_threads)
+            _EMBED_MODEL_CACHE[cache_key] = model
         return model
 
 
@@ -517,9 +537,9 @@ Schema:
 }
 """
 
-    def __init__(self, top_k: int = 8):
+    def __init__(self, top_k: int = 8, threads: Optional[int] = None):
         self.top_k = top_k
-        self.embed_model = _get_shared_embed_model("BAAI/bge-small-en-v1.5")
+        self.embed_model = _get_shared_embed_model("BAAI/bge-small-en-v1.5", threads=threads)
         self.text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=450,
             chunk_overlap=50,

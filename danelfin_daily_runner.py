@@ -28,6 +28,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from runtime_limits import apply_cpu_thread_limits
+
+apply_cpu_thread_limits()
+
 from danelfin_service import DanelfinService
 from master import run_master, VALID_MODELS
 

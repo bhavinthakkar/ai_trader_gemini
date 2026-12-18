@@ -6,6 +6,10 @@ import time
 import requests
 from dotenv import load_dotenv
 
+from runtime_limits import apply_cpu_thread_limits
+
+apply_cpu_thread_limits()
+
 from llm_service import query_llm, get_model_label, extract_json, uses_compact_prompt_profile
 from llamacpp_server import managed_llamacpp_server
 from db import init_db, save_results, save_portfolio_review, update_signal_outcomes

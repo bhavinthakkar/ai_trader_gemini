@@ -7,6 +7,14 @@ Wants=network-online.target ai-trader-tailscale.service
 Type=simple
 User={{USER}}
 WorkingDirectory={{PROJECT_DIR}}
+Nice=5
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=NUMEXPR_NUM_THREADS=2
+Environment=TORCH_NUM_THREADS=2
+Environment=FASTEMBED_THREADS=2
+Environment=TOKENIZERS_PARALLELISM=false
 ExecStart={{PROJECT_DIR}}/venv/bin/streamlit run app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
 Restart=always
 RestartSec=10

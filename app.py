@@ -2,6 +2,11 @@ import os
 import sys
 import subprocess
 import re
+
+from runtime_limits import apply_cpu_thread_limits
+
+apply_cpu_thread_limits()
+
 import streamlit as st
 import pandas as pd
 import json
@@ -1331,6 +1336,7 @@ with tab4:
         )
     with top_ctrl3:
         if st.button("🔄 Refresh Active Data", key="refresh_active_stocks", width="stretch"):
+            st.session_state["load_active_stocks"] = True
             get_cached_active_stocks.clear()
             st.rerun()
 
@@ -1343,6 +1349,7 @@ with tab4:
         )
 
     if run_analyse:
+        st.session_state["load_active_stocks"] = True
         get_cached_active_stocks.clear()
         master_script = os.path.join(BASE_DIR, "master.py")
         cmd = [
@@ -1392,8 +1399,15 @@ with tab4:
                 status_box.update(label=f"❌ Execution failed: {e}", state="error")
                 st.error(f"Failed to execute master script: {e}")
 
-    with st.spinner(f"Fetching real-time active stocks [{selected_market}] and news catalysts..."):
-        active_stocks = get_cached_active_stocks(limit=limit_val, market=selected_market, prefer_exchange=selected_exchange)
+    if not st.session_state.get("load_active_stocks", False):
+        active_stocks = None
+        if st.button("📡 Load Active Market Screener", key="load_active_stocks_btn"):
+            st.session_state["load_active_stocks"] = True
+            st.rerun()
+        st.info("Active market screener is paused on initial page load to save CPU/heat. Click **Load Active Market Screener** or **Refresh Active Data** to fetch live quotes and catalysts.")
+    else:
+        with st.spinner(f"Fetching real-time active stocks [{selected_market}] and news catalysts..."):
+            active_stocks = get_cached_active_stocks(limit=limit_val, market=selected_market, prefer_exchange=selected_exchange)
 
     if active_stocks:
         # Discard stocks with Danelfin AI score < 7
@@ -1402,9 +1416,9 @@ with tab4:
             if s.get("danelfin_score") is None or s.get("danelfin_score") >= 7
         ]
 
-    if not active_stocks:
+    if active_stocks is not None and not active_stocks:
         st.warning("No active stocks data available at this time.")
-    else:
+    elif active_stocks:
         tot_vol = sum(s.get("volume", 0) for s in active_stocks)
         vol_leader = active_stocks[0]["symbol"] if active_stocks else "N/A"
         top_gainer = max(active_stocks, key=lambda x: x.get("change_pct", 0.0))
@@ -1601,7 +1615,7 @@ with tab7:
         mc_dampen = st.checkbox("🛡️ Apply Drawdown Governance", value=True, help="Enforces Step 7.2 regime governance: 50% risk dampener at 5% DD, trading halt at 10% DD", key="mc_dampen_toggle")
         mc_stress_gap = st.checkbox("⚡ Stress Test Overnight Gaps", value=False, help="Injects 2% probability of adverse 5% gap shock beyond stop loss", key="mc_gap_toggle")
 
-    # Run Simulation (cached for speed)
+    # Run Simulation (cached for speed; lazy-triggered so initial dashboard load stays lightweight)
     @st.cache_data(ttl=300)
     def get_cached_monte_carlo(sims: int, horizon: int, risk: float, dampen: bool, gap_shock: bool):
         from quant.monte_carlo import MonteCarloSimulator, MonteCarloConfig
@@ -1616,75 +1630,83 @@ with tab7:
         sim = MonteCarloSimulator()
         return sim.run_simulation(config=cfg)
 
-    mc_res = get_cached_monte_carlo(mc_sims, mc_horizon, mc_risk, mc_dampen, mc_stress_gap)
+    if st.button("🎲 Run Monte Carlo Simulation", key="run_monte_carlo_btn", type="primary"):
+        st.session_state["run_monte_carlo"] = True
 
-    # Verdict Banner
-    if "SAFE" in mc_res.safety_verdict:
-        st.success(mc_res.safety_verdict)
-    elif "MODERATE" in mc_res.safety_verdict:
-        st.warning(mc_res.safety_verdict)
+    if not st.session_state.get("run_monte_carlo", False):
+        st.info("Monte Carlo simulation is paused on initial page load to save CPU/heat. Click **Run Monte Carlo Simulation** to compute risk trajectories.")
+        mc_res = None
     else:
-        st.error(mc_res.safety_verdict)
+        mc_res = get_cached_monte_carlo(mc_sims, mc_horizon, mc_risk, mc_dampen, mc_stress_gap)
 
-    # 5 Institutional Metrics Cards
-    kpi1, kpi2, kpi3, kpi4, kpi5 = st.columns(5)
-    with kpi1:
-        st.metric("Expected Median CAGR", f"{mc_res.expected_cagr_pct:+.2f}%", help="Annualized compound growth rate at 50th percentile trajectory")
-    with kpi2:
-        st.metric("95% Worst Drawdown", f"-{mc_res.max_drawdown_percentiles['p95']:.1f}%", delta=f"-{mc_res.max_drawdown_percentiles['median']:.1f}% Median", delta_color="inverse", help="Maximum drawdown experienced in 95% of simulated market universes")
-    with kpi3:
-        cb_color = "normal" if mc_res.prob_circuit_breaker_pct < 5.0 else "inverse"
-        st.metric("10% Circuit Breaker Risk", f"{mc_res.prob_circuit_breaker_pct:.1f}%", help="Probability of triggering the formal 10% Drawdown Halt circuit breaker")
-    with kpi4:
-        st.metric("Median Losing Streak", f"{int(mc_res.consecutive_loss_streaks['median'])} Trades", delta=f"{int(mc_res.consecutive_loss_streaks['p95'])} max (95%)", delta_color="inverse", help="Expected consecutive losing trades in normal market variance")
-    with kpi5:
-        st.metric("Probability of Ruin (>20% DD)", f"{mc_res.prob_ruin_pct:.2f}%", help="Mathematical probability of severe capital impairment")
+    if mc_res is not None:
+        # Verdict Banner
+        if "SAFE" in mc_res.safety_verdict:
+            st.success(mc_res.safety_verdict)
+        elif "MODERATE" in mc_res.safety_verdict:
+            st.warning(mc_res.safety_verdict)
+        else:
+            st.error(mc_res.safety_verdict)
 
-    st.markdown("---")
+        # 5 Institutional Metrics Cards
+        kpi1, kpi2, kpi3, kpi4, kpi5 = st.columns(5)
+        with kpi1:
+            st.metric("Expected Median CAGR", f"{mc_res.expected_cagr_pct:+.2f}%", help="Annualized compound growth rate at 50th percentile trajectory")
+        with kpi2:
+            st.metric("95% Worst Drawdown", f"-{mc_res.max_drawdown_percentiles['p95']:.1f}%", delta=f"-{mc_res.max_drawdown_percentiles['median']:.1f}% Median", delta_color="inverse", help="Maximum drawdown experienced in 95% of simulated market universes")
+        with kpi3:
+            cb_color = "normal" if mc_res.prob_circuit_breaker_pct < 5.0 else "inverse"
+            st.metric("10% Circuit Breaker Risk", f"{mc_res.prob_circuit_breaker_pct:.1f}%", help="Probability of triggering the formal 10% Drawdown Halt circuit breaker")
+        with kpi4:
+            st.metric("Median Losing Streak", f"{int(mc_res.consecutive_loss_streaks['median'])} Trades", delta=f"{int(mc_res.consecutive_loss_streaks['p95'])} max (95%)", delta_color="inverse", help="Expected consecutive losing trades in normal market variance")
+        with kpi5:
+            st.metric("Probability of Ruin (>20% DD)", f"{mc_res.prob_ruin_pct:.2f}%", help="Mathematical probability of severe capital impairment")
 
-    # Fan Chart Section
-    st.markdown("#### 📈 Forward Equity Curve Forecast (Confidence Intervals)")
-    st.caption("Visualizes the range of portfolio equity paths across simulated market futures based on audited trade expectancy.")
+        st.markdown("---")
 
-    fc_data = mc_res.equity_fan_chart
-    df_fan = pd.DataFrame({
-        "Step (Trade #)": fc_data["steps"],
-        "p95 Bull Case": fc_data["p95"],
-        "p75 Optimistic": fc_data["p75"],
-        "p50 Median Expected": fc_data["p50"],
-        "p25 Conservative": fc_data["p25"],
-        "p5 Bear Case (95% VaR)": fc_data["p5"],
-    }).set_index("Step (Trade #)")
+        # Fan Chart Section
+        st.markdown("#### 📈 Forward Equity Curve Forecast (Confidence Intervals)")
+        st.caption("Visualizes the range of portfolio equity paths across simulated market futures based on audited trade expectancy.")
 
-    st.line_chart(df_fan, height=360)
+        fc_data = mc_res.equity_fan_chart
+        df_fan = pd.DataFrame({
+            "Step (Trade #)": fc_data["steps"],
+            "p95 Bull Case": fc_data["p95"],
+            "p75 Optimistic": fc_data["p75"],
+            "p50 Median Expected": fc_data["p50"],
+            "p25 Conservative": fc_data["p25"],
+            "p5 Bear Case (95% VaR)": fc_data["p5"],
+        }).set_index("Step (Trade #)")
 
-    # Two columns for Drawdown VaR Table and Risk Sweep
-    c_sub1, c_sub2 = st.columns(2)
-    with c_sub1:
-        st.markdown("#### 🛡️ Value at Risk (VaR) & Drawdown Percentiles")
-        dd_data = [
-            {"Confidence Level": "50% (Expected Median)", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['median']:.2f}%", "Assessment": "Normal Trading Variance"},
-            {"Confidence Level": "90% (Adverse Luck)", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['p90']:.2f}%", "Assessment": "Controlled Drawdown"},
-            {"Confidence Level": "95% (Tail Risk / 95% VaR)", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['p95']:.2f}%", "Assessment": "De-Risking Buffer Active"},
-            {"Confidence Level": "99% (Extreme Stress / 99% VaR)", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['p99']:.2f}%", "Assessment": "Circuit Breaker Protection Zone"},
-            {"Confidence Level": "Worst Simulated Trajectory", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['worst']:.2f}%", "Assessment": "Halt / Recovery Enforced"},
-        ]
-        st.dataframe(pd.DataFrame(dd_data), width="stretch", hide_index=True)
+        st.line_chart(df_fan, height=360)
 
-    with c_sub2:
-        st.markdown("#### ⚖️ Risk-per-Trade Calibration Sweep (r-Sweep)")
-        st.caption("Mathematical comparison proving why 1.0% risk budget is the optimal institutional sweet spot.")
-        sweep_rows = []
-        for row in mc_res.risk_sensitivity_sweep:
-            rec_tag = "⭐ Recommended (1.0%)" if row["recommended"] else f"{row['risk_pct']:.1f}% Risk"
-            sweep_rows.append({
-                "Risk Fraction (r)": rec_tag,
-                "Median CAGR": f"{row['median_cagr_pct']:+.2f}%",
-                "95% Max DD": f"{row['max_drawdown_p95_pct']:.1f}%",
-                "Circuit Breaker Risk": f"{row['circuit_breaker_prob_pct']:.1f}%",
-                "Probability of Ruin": f"{row['ruin_prob_pct']:.2f}%",
-            })
-        st.dataframe(pd.DataFrame(sweep_rows), width="stretch", hide_index=True)
+        # Two columns for Drawdown VaR Table and Risk Sweep
+        c_sub1, c_sub2 = st.columns(2)
+        with c_sub1:
+            st.markdown("#### 🛡️ Value at Risk (VaR) & Drawdown Percentiles")
+            dd_data = [
+                {"Confidence Level": "50% (Expected Median)", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['median']:.2f}%", "Assessment": "Normal Trading Variance"},
+                {"Confidence Level": "90% (Adverse Luck)", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['p90']:.2f}%", "Assessment": "Controlled Drawdown"},
+                {"Confidence Level": "95% (Tail Risk / 95% VaR)", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['p95']:.2f}%", "Assessment": "De-Risking Buffer Active"},
+                {"Confidence Level": "99% (Extreme Stress / 99% VaR)", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['p99']:.2f}%", "Assessment": "Circuit Breaker Protection Zone"},
+                {"Confidence Level": "Worst Simulated Trajectory", "Max Drawdown": f"{mc_res.max_drawdown_percentiles['worst']:.2f}%", "Assessment": "Halt / Recovery Enforced"},
+            ]
+            st.dataframe(pd.DataFrame(dd_data), width="stretch", hide_index=True)
+
+        with c_sub2:
+            st.markdown("#### ⚖️ Risk-per-Trade Calibration Sweep (r-Sweep)")
+            st.caption("Mathematical comparison proving why 1.0% risk budget is the optimal institutional sweet spot.")
+            sweep_rows = []
+            for row in mc_res.risk_sensitivity_sweep:
+                rec_tag = "⭐ Recommended (1.0%)" if row["recommended"] else f"{row['risk_pct']:.1f}% Risk"
+                sweep_rows.append({
+                    "Risk Fraction (r)": rec_tag,
+                    "Median CAGR": f"{row['median_cagr_pct']:+.2f}%",
+                    "95% Max DD": f"{row['max_drawdown_p95_pct']:.1f}%",
+                    "Circuit Breaker Risk": f"{row['circuit_breaker_prob_pct']:.1f}%",
+                    "Probability of Ruin": f"{row['ruin_prob_pct']:.2f}%",
+                })
+            st.dataframe(pd.DataFrame(sweep_rows), width="stretch", hide_index=True)
 
 with tab8:
     st.subheader("📁 Portfolio Risk Review (Investment-Committee Memo)")

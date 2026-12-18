@@ -31,6 +31,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
 
+from runtime_limits import apply_cpu_thread_limits
+
+apply_cpu_thread_limits()
+
 from streamlit_server import ensure_streamlit_running, is_streamlit_running, get_lan_ip
 
 try:

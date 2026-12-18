@@ -4,6 +4,20 @@
 # ==============================================================================
 set -e
 
+WITH_MOBILE=false
+for arg in "$@"; do
+    case "$arg" in
+        --with-mobile)
+            WITH_MOBILE=true
+            ;;
+        *)
+            echo "Unknown option: $arg"
+            echo "Usage: sudo bash systemd/install_services.sh [--with-mobile]"
+            exit 1
+            ;;
+    esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
@@ -126,8 +140,13 @@ echo "🟢 Enabling ai-trader-danelfin-first-boot.service (triggers on first boo
 systemctl enable ai-trader-danelfin-first-boot.service
 
 if [ "$MOBILE_INSTALLED" = true ]; then
-    echo "🟢 Enabling and starting ai-trader-mobile.service (Expo Metro)..."
-    systemctl enable --now ai-trader-mobile.service
+    if [ "$WITH_MOBILE" = true ]; then
+        echo "🟢 Enabling and starting ai-trader-mobile.service (Expo Metro)..."
+        systemctl enable --now ai-trader-mobile.service
+    else
+        echo "⏸️  ai-trader-mobile.service installed (disabled by default to save CPU/heat; pass --with-mobile or run 'sudo systemctl start ai-trader-mobile' when needed)."
+        systemctl disable --now ai-trader-mobile.service 2>/dev/null || true
+    fi
 fi
 
 echo ""

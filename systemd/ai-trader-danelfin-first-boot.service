@@ -8,8 +8,18 @@ ConditionPathExists=!{{PROJECT_DIR}}/data/.first_boot_done
 Type=oneshot
 User={{USER}}
 WorkingDirectory={{PROJECT_DIR}}
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=NUMEXPR_NUM_THREADS=2
+Environment=TORCH_NUM_THREADS=2
+Environment=FASTEMBED_THREADS=2
+Environment=TOKENIZERS_PARALLELISM=false
 ExecStartPre=/bin/mkdir -p {{PROJECT_DIR}}/data {{PROJECT_DIR}}/logs
-ExecStart={{PROJECT_DIR}}/venv/bin/python danelfin_daily_runner.py flint --limit 25
+ExecStart=/usr/bin/env flock {{PROJECT_DIR}}/data/.pipeline.lock {{PROJECT_DIR}}/venv/bin/python danelfin_daily_runner.py flint --limit 25 --delay 5.0
 ExecStartPost=/bin/touch {{PROJECT_DIR}}/data/.first_boot_done
 TimeoutStopSec=30
 MemoryMax=2G

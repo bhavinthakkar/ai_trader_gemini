@@ -24,6 +24,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from runtime_limits import apply_cpu_thread_limits
+
+apply_cpu_thread_limits()
+
 from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -772,4 +776,5 @@ def run_monte_carlo_endpoint(
 if __name__ == "__main__":
 
     import uvicorn
-    uvicorn.run("api:app", host="0.0.0.0", port=8000, reload=True)
+    reload_enabled = os.getenv("API_RELOAD", "").strip().lower() in ("1", "true", "yes")
+    uvicorn.run("api:app", host="0.0.0.0", port=8000, reload=reload_enabled)

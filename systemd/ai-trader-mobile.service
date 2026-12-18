@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User={{USER}}
 WorkingDirectory={{PROJECT_DIR}}/mobile_app
+Nice=10
 Environment=PATH={{NODE_DIR}}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=CI=1
 ExecStart={{NPX_BIN}} expo start --lan --port 8081

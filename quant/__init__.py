@@ -7,11 +7,6 @@ from quant.sector_frameworks import (
     get_sector_temperature,
     format_sector_system_prompt_overlay,
 )
-from quant.monte_carlo import (
-    MonteCarloConfig,
-    MonteCarloResults,
-    MonteCarloSimulator,
-)
 from quant.schemas import (
     PillarStatus,
     InputTracking,
@@ -56,28 +51,6 @@ from quant.composite_score import (
     format_quant_and_ml_context,
     format_quant_context,
 )
-from quant.build_training_table import (
-    FROZEN_16_FACTORS,
-    FEATURE_ALIASES,
-    FACTOR_SPECIFICATIONS,
-    build_ml_training_table,
-    generate_and_save_training_tables,
-)
-
-try:
-    from quant.lambdamart_ranker import (
-        LambdaMARTRanker,
-        DEFAULT_LAMBDAMART_PARAMS,
-    )
-    from quant.walk_forward_evaluation import (
-        run_purged_walk_forward_evaluation,
-        train_production_ranker,
-    )
-except ImportError:
-    LambdaMARTRanker = None
-    DEFAULT_LAMBDAMART_PARAMS = None
-    run_purged_walk_forward_evaluation = None
-    train_production_ranker = None
 
 from quant.trade_geometry import (
     TradeDirection,
@@ -219,13 +192,45 @@ from quant.shadow_trading import (
     run_shadow_trading_evaluation,
     run_dual_promotion_evaluation,
 )
-from quant.historical_evaluation import (
-    HistoricalEvaluationConfig,
-    HistoricalTrade,
-    HistoricalSetupMetrics,
-    HistoricalEvaluationReport,
-    run_historical_setups_evaluation,
-)
+
+_LAZY_EXPORTS = {
+    "MonteCarloConfig": ("quant.monte_carlo", False),
+    "MonteCarloResults": ("quant.monte_carlo", False),
+    "MonteCarloSimulator": ("quant.monte_carlo", False),
+    "FROZEN_16_FACTORS": ("quant.build_training_table", False),
+    "FEATURE_ALIASES": ("quant.build_training_table", False),
+    "FACTOR_SPECIFICATIONS": ("quant.build_training_table", False),
+    "build_ml_training_table": ("quant.build_training_table", False),
+    "generate_and_save_training_tables": ("quant.build_training_table", False),
+    "LambdaMARTRanker": ("quant.lambdamart_ranker", True),
+    "DEFAULT_LAMBDAMART_PARAMS": ("quant.lambdamart_ranker", True),
+    "run_purged_walk_forward_evaluation": ("quant.walk_forward_evaluation", True),
+    "train_production_ranker": ("quant.walk_forward_evaluation", True),
+    "HistoricalEvaluationConfig": ("quant.historical_evaluation", False),
+    "HistoricalTrade": ("quant.historical_evaluation", False),
+    "HistoricalSetupMetrics": ("quant.historical_evaluation", False),
+    "HistoricalEvaluationReport": ("quant.historical_evaluation", False),
+    "run_historical_setups_evaluation": ("quant.historical_evaluation", False),
+}
+
+
+def __getattr__(name: str):
+    spec = _LAZY_EXPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, optional = spec
+    import importlib
+
+    try:
+        mod = importlib.import_module(module_name)
+    except ImportError:
+        if optional:
+            globals()[name] = None
+            return None
+        raise
+    value = getattr(mod, name)
+    globals()[name] = value
+    return value
 
 
 

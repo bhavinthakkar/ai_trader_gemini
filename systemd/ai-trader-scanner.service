@@ -7,13 +7,24 @@ Wants=network-online.target
 Type=oneshot
 User={{USER}}
 WorkingDirectory={{PROJECT_DIR}}
-ExecStart={{PROJECT_DIR}}/venv/bin/python master.py flint --limit 5
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 TimeoutStopSec=30
 MemoryMax=2G
 CPUQuota=150%
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=NUMEXPR_NUM_THREADS=2
+Environment=TORCH_NUM_THREADS=2
+Environment=FASTEMBED_THREADS=2
+Environment=TOKENIZERS_PARALLELISM=false
+ExecStartPre=/bin/mkdir -p {{PROJECT_DIR}}/data
+ExecStart=/usr/bin/env flock -E 0 -n {{PROJECT_DIR}}/data/.pipeline.lock {{PROJECT_DIR}}/venv/bin/python master.py flint --limit 5 --delay 5.0
 EnvironmentFile=-{{PROJECT_DIR}}/.env
 StandardOutput=journal
 StandardError=journal
