@@ -1236,7 +1236,10 @@ Schema:
             except Exception:
                 pass
         sector = normalize_sector_name(raw_sector)
-        sector_overlay = format_sector_system_prompt_overlay(sector, compact=compact)
+        sector_credit_outlook = macro_econ.get("sector_credit_outlook", {})
+        dollar_valuation = macro_econ.get("dollar_valuation", {})
+        credit_cohort = sector_credit_outlook.get("cohort") if isinstance(sector_credit_outlook, dict) else None
+        sector_overlay = format_sector_system_prompt_overlay(sector, compact=compact, credit_cohort=credit_cohort)
 
         # Compute deterministic 5-pillar quantitative scores (0-100)
         quant_service = QuantitativeScoringService()
@@ -1302,6 +1305,8 @@ Schema:
             },
             "direct_peer_benchmarks": peer_val.get("direct_peer_benchmarks", []),
             "macro_market_sentiment": macro_econ,
+            "sector_credit_outlook": sector_credit_outlook,
+            "dollar_valuation": dollar_valuation,
             "benchmark_market_indices": gloomberb_payload.get("market_indices", []),
             "market_spy_correlation": gloomberb_payload.get("market_spy_correlation", {}),
             "realtime_quote": gloomberb_payload.get("quote", {}),
@@ -1352,49 +1357,51 @@ Schema:
         interest_rate_outlook = macro_econ.get("interest_rate_outlook", macro_econ)
 
         if compact:
-            market_benchmark_summary = _bounded_json_value(
-                {
-                    "symbol": symbol,
-                    "sector": profile.get("sector", "N/A"),
-                    "source_status": source_status,
-                    "deterministic_quant_score": det_comp,
-                    "deterministic_5pillar_scores": quant_scores,
-                    "setup_geometry": market_benchmark_summary["setup_geometry"],
-                    "price_action": {
-                        "current_price": technical_data.get("current_price"),
-                        "change_5d_pct": technical_data.get("change_5d_pct"),
-                        "market_spy_5d_pct": technical_data.get("market_spy_5d_pct"),
-                        "relative_alpha_5d": technical_data.get("relative_alpha_5d"),
-                        "sector_etf_benchmark": sector_bench,
-                        "return_1y": profile.get("return_1y", "N/A"),
-                    },
-                    "technicals": market_benchmark_summary["technical_indicators"],
-                    "valuation": market_benchmark_summary["valuation_multiples"],
-                    "direct_peers": peer_val.get("direct_peer_benchmarks", []),
-                    "growth_and_margins": market_benchmark_summary["growth_and_margins"],
-                    "analyst": {
-                        "mean_target_price": analyst.get("mean_target_price"),
-                        "recommendation_rating": analyst.get("recommendation_rating"),
-                        "recent_major_bank_actions": analyst.get("recent_major_bank_actions", [])[:3],
-                    },
-                    "earnings": {
-                        "earnings_date": earnings.get("earnings_date"),
-                        "timing": earnings.get("timing"),
-                        "eps_estimate": earnings.get("eps_estimate"),
-                        "revenue_estimate": earnings.get("revenue_estimate"),
-                        "days_to_earnings": technical_data.get("days_to_earnings"),
-                    },
-                    "options": market_benchmark_summary["granular_options_flow"],
-                    "institutional": {
-                        "top_holders": insider_institutional.get("top_institutional_holders", [])[:2],
-                        "insider_transactions": insider_institutional.get("insider_transactions", [])[:3],
-                    },
-                    "interest_rate_outlook": interest_rate_outlook,
+            compact_raw = {
+                "symbol": symbol,
+                "sector": profile.get("sector", "N/A"),
+                "source_status": source_status,
+                "deterministic_quant_score": det_comp,
+                "deterministic_5pillar_scores": quant_scores,
+                "setup_geometry": market_benchmark_summary["setup_geometry"],
+                "price_action": {
+                    "current_price": technical_data.get("current_price"),
+                    "change_5d_pct": technical_data.get("change_5d_pct"),
+                    "market_spy_5d_pct": technical_data.get("market_spy_5d_pct"),
+                    "relative_alpha_5d": technical_data.get("relative_alpha_5d"),
+                    "sector_etf_benchmark": sector_bench,
+                    "return_1y": profile.get("return_1y", "N/A"),
                 },
-                max_depth=5,
-                max_items=8,
-                max_string_chars=400,
-            )
+                "technicals": market_benchmark_summary["technical_indicators"],
+                "valuation": market_benchmark_summary["valuation_multiples"],
+                "direct_peers": peer_val.get("direct_peer_benchmarks", []),
+                "growth_and_margins": market_benchmark_summary["growth_and_margins"],
+                "analyst": {
+                    "mean_target_price": analyst.get("mean_target_price"),
+                    "recommendation_rating": analyst.get("recommendation_rating"),
+                    "recent_major_bank_actions": analyst.get("recent_major_bank_actions", [])[:3],
+                },
+                "earnings": {
+                    "earnings_date": earnings.get("earnings_date"),
+                    "timing": earnings.get("timing"),
+                    "eps_estimate": earnings.get("eps_estimate"),
+                    "revenue_estimate": earnings.get("revenue_estimate"),
+                    "days_to_earnings": technical_data.get("days_to_earnings"),
+                },
+                "options": market_benchmark_summary["granular_options_flow"],
+                "institutional": {
+                    "top_holders": insider_institutional.get("top_institutional_holders", [])[:2],
+                    "insider_transactions": insider_institutional.get("insider_transactions", [])[:3],
+                },
+                "interest_rate_outlook": interest_rate_outlook,
+                "sector_credit_outlook": sector_credit_outlook,
+                "dollar_valuation": dollar_valuation,
+            }
+            # Bound each top-level sub-section so nested arrays stay compact without dropping macro keys
+            market_benchmark_summary = {
+                k: _bounded_json_value(v, depth=1, max_depth=5, max_items=8, max_string_chars=400)
+                for k, v in compact_raw.items()
+            }
             user_prompt = f"""
 ================ COMPACT LOCAL EVIDENCE PACKAGE ================
 Target: {symbol}
@@ -1463,7 +1470,7 @@ Execute multi-step analytical reasoning:
 3. Divergence Resolution: Reconcile any divergence between technical momentum and peer valuation multiples or insider transactions.
 4. Weight sector-wide news catalysts, industry demand trends, and short-term price/sector trend (Trend 35% + Sector 30% + Alpha 15% = 80%) ahead of static valuation multiples (20%) when evaluating the 20-session outlook.
 5. Evaluate setup geometry: review structural stop, target, reward-to-risk ratio, and distance to resistance. Compare entry price with Wall Street consensus targets.
-6. Fed Rate-Policy Integration (Internal Reasoning Only): from the interest_rate_outlook block, assess the implied Fed stance, yield curve context, and transmission mechanism to valuation/debt. Keep this macro rate data strictly for internal reasoning and risk gating; DO NOT repeat Fed policy data, FRED yield curve spreads, or interest rate figures in the user-facing decision_reasoning field.
+6. Fed Rate-Policy, Sector Credit & USD Integration (Internal Reasoning Only): from `interest_rate_outlook`, `sector_credit_outlook`, and `dollar_valuation`, assess the implied Fed stance, yield curve context, sector/cohort credit spread trajectory (tightening spreads support sector financing and buildout conviction; widening spreads signal credit stress), and US Dollar valuation transmission. Keep raw FRED series IDs, OAS bps, DXY/yield numbers, and rate-curve statistics strictly for internal reasoning and risk gating; DO NOT repeat Fed policy data, FRED series IDs, yield curve spreads, or raw OAS/DXY figures in the user-facing decision_reasoning field.
 7. Plain-English Synthesis: Write `decision_reasoning` in simple, plain-English business language with clear actionable takeaways (Investment Thesis, Catalysts, Key Risks).
 8. Sector-Specific Drivers & Valuation Rules: Factor in the primary market-driving factors and strict valuation mandates prescribed for the {sector} sector in the system instructions.
 Return a valid JSON object matching the required schema.

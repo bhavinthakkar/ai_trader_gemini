@@ -501,7 +501,7 @@ def sanitize_plain_english_reasoning(text: str) -> str:
         return "No specific decision reasoning recorded."
     
     fed_pattern = re.compile(
-        r'(\bfed\b|\bfomc\b|\bfederal reserve\b|\byield curve\b|\b10y\b|\b2y10y\b|\b10y-2y\b|\bfed funds\b|\breal yields?\b|\btreasury yields?\b|\binterest rates?\b|\brate-policy\b)',
+        r'(\bfed\b|\bfomc\b|\bfederal reserve\b|\byield curve\b|\b10y\b|\b2y10y\b|\b10y-2y\b|\bfed funds\b|\breal yields?\b|\btreasury yields?\b|\binterest rates?\b|\brate-policy\b|\bbaml[a-z0-9]+\b|\bdtwexbgs\b|\bdx-y\.nyb\b)',
         re.IGNORECASE
     )
     
@@ -549,7 +549,7 @@ def get_plain_english_takeaways(s: dict) -> dict:
     key_risks = s.get("key_risks") or ""
     
     fed_pattern = re.compile(
-        r'(\bfed\b|\bfomc\b|\bfederal reserve\b|\byield curve\b|\b10y\b|\b2y10y\b|\b10y-2y\b|\bfed funds\b|\breal yields?\b|\btreasury yields?\b|\binterest rates?\b|\brate-policy\b)',
+        r'(\bfed\b|\bfomc\b|\bfederal reserve\b|\byield curve\b|\b10y\b|\b2y10y\b|\b10y-2y\b|\bfed funds\b|\breal yields?\b|\btreasury yields?\b|\binterest rates?\b|\brate-policy\b|\bbaml[a-z0-9]+\b|\bdtwexbgs\b|\bdx-y\.nyb\b)',
         re.IGNORECASE
     )
     

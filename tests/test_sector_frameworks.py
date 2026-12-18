@@ -207,6 +207,105 @@ class TestSectorFrameworks(unittest.TestCase):
         self.assertIn("NEVER use EV/EBITDA", payload["system_instruction"])
         self.assertIn("Yield curve", payload["system_instruction"])
 
+    def test_sector_overlay_includes_credit_and_dollar_guidance_for_neocloud_cohort(self):
+        from quant.sector_frameworks import format_sector_system_prompt_overlay
+
+        full_overlay = format_sector_system_prompt_overlay(
+            "Information Technology",
+            compact=False,
+            credit_cohort="Neocloud / AI Data Center",
+        )
+        compact_overlay = format_sector_system_prompt_overlay(
+            "Information Technology",
+            compact=True,
+            credit_cohort="Neocloud / AI Data Center",
+        )
+        for ov in (full_overlay, compact_overlay):
+            self.assertIn("Neocloud", ov)
+            self.assertIn("credit spread", ov.lower())
+
+    def test_rag_payload_includes_sector_credit_and_dollar_context_without_breaking_compact_budget(self):
+        service = RAGService.__new__(RAGService)
+        service.ingest_context = Mock(return_value=0)
+        service.retrieve_knowledge_by_questions = Mock(return_value={})
+
+        technical_data = {
+            "current_price": 50.0,
+            "atr": 1.5,
+            "high_20d": 55.0,
+            "low_20d": 45.0,
+            "suggested_stop_loss": 47.0,
+            "suggested_target_price": 56.0,
+        }
+        gloomberb_payload = {
+            "symbol": "CRWV",
+            "profile": {"sector": "Information Technology"},
+            "peer_valuation": {},
+            "financials": {"key_ratios": {}},
+            "macro_econ": {
+                "interest_rate_outlook": {"yield_10y": "4.20%"},
+                "sector_credit_outlook": {
+                    "cohort": "Neocloud / AI Data Center",
+                    "debt_tier": "HY",
+                    "oas_bps": 310.0,
+                    "oas_20d_change_bps": -30.0,
+                    "sector_credit_regime": "IMPROVING",
+                },
+                "dollar_valuation": {
+                    "primary_source": "DX-Y.NYB",
+                    "index_level": 103.5,
+                    "percentile_1y": 45.0,
+                    "valuation_regime": "FAIR",
+                    "trend_regime": "STABLE",
+                },
+            },
+            "sector_benchmark": {"symbol": "XLK", "sector_name": "Information Technology"},
+            "options": {},
+            "analyst_ratings": {},
+            "earnings": {},
+            "events": {},
+            "insider_institutional": {},
+            "data_source_status": {},
+        }
+        mock_scores = {
+            "composite_quantitative_score": 72.0,
+            "trend_score": 70.0,
+            "sector_relative_score": 72.0,
+            "market_alpha_score": 75.0,
+            "valuation_history_score": 70.0,
+            "peer_valuation_score": 72.0,
+            "raw_composite": 72.0,
+            "vol_factor": 1.0,
+        }
+        mock_rr = {
+            "structural_stop": 47.0,
+            "structural_target": 56.0,
+            "distance_to_resistance_atr": 1.5,
+            "reward_risk_ratio": 2.0,
+            "breakeven_win_rate": 0.33,
+        }
+
+        with patch("rag_service.QuantitativeScoringService.compute_5pillar_scores", return_value=mock_scores), \
+             patch("rag_service.QuantitativeScoringService.compute_channel_reward_risk", return_value=mock_rr), \
+             patch("rag_service.QuantitativeScoringService.compute_reward_risk", return_value={"reward_risk_ratio": 2.0}):
+            compact_payload = service.get_nemotron_payload(
+                gloomberb_payload,
+                technical_data=technical_data,
+                institutional_data=None,
+                prompt_profile="compact",
+            )
+            full_payload = service.get_nemotron_payload(
+                gloomberb_payload,
+                technical_data=technical_data,
+                institutional_data=None,
+                prompt_profile="full",
+            )
+
+        for p in (compact_payload, full_payload):
+            self.assertIn("sector_credit_outlook", p["user_prompt"])
+            self.assertIn("dollar_valuation", p["user_prompt"])
+            self.assertIn("Neocloud", p["system_instruction"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -401,7 +401,11 @@ def get_sector_temperature(sector_name: Optional[str], override_temp: Optional[f
     return float(fw.get("recommended_temperature", 0.20))
 
 
-def format_sector_system_prompt_overlay(sector_name: Optional[str], compact: bool = False) -> str:
+def format_sector_system_prompt_overlay(
+    sector_name: Optional[str],
+    compact: bool = False,
+    credit_cohort: Optional[str] = None,
+) -> str:
     """
     Builds the authoritative sector-specific analytical guidance overlay
     to be incorporated into the LLM system prompt / instruction payload.
@@ -413,6 +417,18 @@ def format_sector_system_prompt_overlay(sector_name: Optional[str], compact: boo
     traps = fw["cyclical_and_event_traps"]
 
     factors_bulleted = "\n".join(f"  • {f}" for f in factors)
+    if credit_cohort and "NEOCLOUD" in str(credit_cohort).upper():
+        credit_usd_note = (
+            f"Cohort ({credit_cohort}): Evaluate corporate credit spreads (HY/BB OAS and credit appetite) as a direct "
+            f"barometer of AI data-center capex & GPU project financing availability; tightening credit spreads raise conviction "
+            f"in buildout durability, while widening spreads threaten debt-funded expansion. Factor USD valuation into global capex/revenue translation."
+        )
+    else:
+        credit_usd_note = (
+            "Credit Spreads & USD Valuation: Factor the sector's corporate credit spread trend (tightening spreads = supportive financing "
+            "and higher sector confidence; widening spreads = tightening liquidity/refinancing stress) and US Dollar valuation regime "
+            "(rich/strengthening USD headwind for commodity/global-revenue sectors vs domestic defensives)."
+        )
 
     if compact:
         # High-density compact overlay to protect token limits on 8k models (Qwen / local LLMs)
@@ -423,6 +439,7 @@ def format_sector_system_prompt_overlay(sector_name: Optional[str], compact: boo
             f"1. PRIMARY SECTOR DRIVERS TO EVALUATE:\n{factors_bulleted}\n"
             f"2. VALUATION METRIC MANDATE:\n{val_mandate}\n"
             f"3. CYCLICAL & EVENT TRAPS TO AVOID:\n{traps}\n"
+            f"4. SECTOR CREDIT & USD TRANSMISSION:\n{credit_usd_note}\n"
         )
 
     # Full institutional analytical overlay for Nemotron / Claude / Gemini / GPT-4o
@@ -437,6 +454,8 @@ def format_sector_system_prompt_overlay(sector_name: Optional[str], compact: boo
         f"B. SECTOR-SPECIFIC VALUATION METRIC MANDATE:\n"
         f"{val_mandate}\n\n"
         f"C. SECTOR CYCLICAL TRAPS & FALSE-FLAG WARNINGS:\n"
-        f"{traps}\n"
+        f"{traps}\n\n"
+        f"D. SECTOR CREDIT SPREADS & DOLLAR VALUATION TRANSMISSION:\n"
+        f"{credit_usd_note}\n"
         f"═══════════════════════════════════════════════════════════════════════════════\n"
     )

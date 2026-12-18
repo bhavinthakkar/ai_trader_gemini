@@ -57,6 +57,18 @@ class TestPlainEnglishReasoning(unittest.TestCase):
             self.assertNotIn("fed funds", r.lower())
             self.assertNotIn("real 10y", r.lower())
 
+    def test_sanitize_strips_raw_fred_oas_and_dxy_series_codes(self):
+        raw = (
+            "Data center demand remains robust for CRWV. "
+            "BAMLH0A0HYM2 is at 310 bps and DTWEXBGS is at 124.5. "
+            "Improving financing conditions support capacity expansion."
+        )
+        cleaned = sanitize_plain_english_reasoning(raw)
+        self.assertNotIn("BAMLH0A0HYM2", cleaned)
+        self.assertNotIn("DTWEXBGS", cleaned)
+        self.assertIn("Data center demand remains robust", cleaned)
+        self.assertIn("Improving financing conditions support capacity expansion", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()
