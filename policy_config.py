@@ -7,6 +7,7 @@ from quant.policy_config import (
     HoldingGuardConfig,
     PolicyGovernanceConfig,
     ScoresConfig,
+    SectorMacroConfidenceConfig,
     SignalStrengthConfig,
     TradeQualityConfig,
     TradingPolicy,
@@ -18,6 +19,7 @@ from quant.policy_config import (
 __all__ = [
     "TradingPolicy",
     "ScoresConfig",
+    "SectorMacroConfidenceConfig",
     "DipBuyConfig",
     "TradeQualityConfig",
     "EventsConfig",

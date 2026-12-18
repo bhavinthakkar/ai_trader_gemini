@@ -397,3 +397,18 @@ shadow_trading:
   max_reconciliation_error_rate: 0.00
   # Maximum allowable portfolio drawdown percentage
   max_drawdown_pct: 0.10
+
+# =============================================================================
+# 12. SECTOR CREDIT SPREADS & DOLLAR VALUATION CONFIDENCE OVERLAY
+# =============================================================================
+sector_macro_confidence:
+  enabled: true
+  credit_weight: 0.70
+  dollar_weight: 0.30
+  max_confidence_boost: 0.08
+  max_confidence_haircut: 0.08
+  thematic_cohorts:
+    "Neocloud / AI Data Center":
+      tickers: ["CRWV", "NBIS", "IREN", "APLD", "ORCL", "CIFR", "WULF", "HUT"]
+      debt_tier: "HY"
+      usd_sensitivity: "MODERATE_HEADWIND"

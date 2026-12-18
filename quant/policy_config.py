@@ -262,6 +262,35 @@ class SignalStrengthConfig:
 
 
 @dataclass
+class SectorMacroConfidenceConfig:
+    """Bounded sector credit-spread and USD-valuation confidence overlay parameters."""
+    enabled: bool = True
+    credit_weight: float = 0.70
+    dollar_weight: float = 0.30
+    max_confidence_boost: float = 0.08
+    max_confidence_haircut: float = 0.08
+    thematic_cohorts: Dict[str, Dict[str, Any]] = field(
+        default_factory=lambda: {
+            "Neocloud / AI Data Center": {
+                "tickers": ["CRWV", "NBIS", "IREN", "APLD", "ORCL", "CIFR", "WULF", "HUT"],
+                "debt_tier": "HY",
+                "usd_sensitivity": "MODERATE_HEADWIND",
+            }
+        }
+    )
+
+    def validate(self) -> None:
+        if not (0.0 <= self.credit_weight <= 1.0) or not (0.0 <= self.dollar_weight <= 1.0):
+            raise ValueError(
+                f"Invalid sector_macro_confidence weights: credit={self.credit_weight}, dollar={self.dollar_weight}"
+            )
+        if (self.credit_weight + self.dollar_weight) <= 0.0:
+            raise ValueError("sector_macro_confidence credit_weight + dollar_weight must be > 0")
+        if self.max_confidence_boost < 0.0 or self.max_confidence_haircut < 0.0:
+            raise ValueError("sector_macro_confidence boost/haircut bounds cannot be negative")
+
+
+@dataclass
 class PortfolioRiskConfig:
     """Formal institutional investment mandate and risk budgeting (Step 7.1 & Step 7.2)."""
     default_portfolio_equity: float = 100_000.0
@@ -460,6 +489,7 @@ class TradingPolicy:
     staged_entries: StagedEntriesConfig = field(default_factory=StagedEntriesConfig)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     shadow_trading: ShadowTradingConfig = field(default_factory=ShadowTradingConfig)
+    sector_macro_confidence: SectorMacroConfidenceConfig = field(default_factory=SectorMacroConfidenceConfig)
 
     def validate(self) -> None:
         """Validates all sub-configurations and cross-rule consistency."""
@@ -473,6 +503,7 @@ class TradingPolicy:
         self.staged_entries.validate()
         self.execution.validate()
         self.shadow_trading.validate()
+        self.sector_macro_confidence.validate()
 
         # Cross-rule validation between scores and dip_buy branch
         if self.dip_buy.enabled and self.dip_buy.score_minimum > self.scores.buy_minimum:
@@ -607,6 +638,7 @@ def load_policy_config(config_path: Optional[str] = None) -> TradingPolicy:
             staged_entries=StagedEntriesConfig(**staged_data),
             execution=ExecutionConfig(**exec_data),
             shadow_trading=ShadowTradingConfig(**raw_data.get("shadow_trading", {})),
+            sector_macro_confidence=SectorMacroConfidenceConfig(**raw_data.get("sector_macro_confidence", {})),
         )
         policy.validate()
         _apply_env_overrides(policy)

@@ -159,8 +159,13 @@ from quant.policy_config import (
     TradingPolicy,
     PullbackConfig,
     StagedEntriesConfig,
+    SectorMacroConfidenceConfig,
     get_default_policy,
     load_policy_config,
+)
+from quant.sector_credit import (
+    resolve_credit_cohort,
+    evaluate_sector_credit_and_dollar,
 )
 from quant.entry_setups import (
     PullbackSetupResult,
@@ -320,8 +325,11 @@ __all__ = [
     "qualify_candidate_setup",
     "TradingPolicy",
     "PullbackConfig",
+    "SectorMacroConfidenceConfig",
     "get_default_policy",
     "load_policy_config",
+    "resolve_credit_cohort",
+    "evaluate_sector_credit_and_dollar",
     "PullbackSetupResult",
     "evaluate_pullback_setup",
     "BindingConstraint",
