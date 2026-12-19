@@ -509,8 +509,9 @@ class TestCandidateFeedingIntoGates:
         assert out["candidate_action"] != "BUY"
 
     def test_candidate_rejected_by_extreme_volatility_regime(self):
-        """When extreme volatility regime is detected (IV > 150%), candidate is rejected by EVENT_RISK."""
-        policy = load_policy_config()
+        """When extreme volatility regime is detected (IV > 150%), policy controls veto vs sizing haircut."""
+        policy_strict = load_policy_config()
+        policy_strict.volatility.reject_extreme_regime = True
         m_data = _make_valid_market_data(
             current_price=100.0,
             ema20=99.5,
@@ -535,13 +536,27 @@ class TestCandidateFeedingIntoGates:
             m_data=m_data,
             macro_data={},
             gloomberb_payload={},
-            policy=policy,
+            policy=policy_strict,
         )
 
         assert out["candidate_action"] == "BUY"
         assert out["final_decision"] == "HOLD"
         assert StandardGateName.EVENT_RISK in out["gate_results"]["failed_gates"]
         assert StandardReasonCode.VOLATILITY_REGIME in out["gate_results"]["reason_codes"]
+
+        # Default YAML policy downgrades extreme volatility to sizing haircut instead of blocking to HOLD
+        default_policy = load_policy_config()
+        m_data_pass = dict(m_data, suggested_stop_loss=85.0, suggested_target_price=125.0)
+        out_haircut = normalize_master_trader_json(
+            data=data,
+            symbol="AAPL",
+            m_data=m_data_pass,
+            macro_data={},
+            gloomberb_payload={},
+            policy=default_policy,
+        )
+        assert out_haircut["final_decision"] == "BUY"
+        assert any("extreme volatility sizing haircut" in r for r in out_haircut["key_risks"])
 
     def test_candidate_passes_with_haircut_in_elevated_iv_band(self):
         """When IV is in (100%, 150%], candidate clears gate with elevated_iv_sizing_haircut applied."""

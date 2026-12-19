@@ -149,15 +149,19 @@ volatility:
   option_horizon_days: 20
   # Lookback window in trading days for realized volatility fallback when options are missing
   realized_vol_fallback_window: 20
-  # Reject entries when market regime is classified as extreme tail-risk volatility
-  reject_extreme_regime: true
-  # Crisis ATM Implied Volatility (%) hard-veto ceiling (above this triggers VOLATILITY_REGIME veto)
+  # Downgrade extreme volatility regime from hard veto to sizing haircut (reject_extreme_regime: false)
+  reject_extreme_regime: false
+  # Crisis ATM Implied Volatility (%) threshold triggering extreme sizing haircut (or veto when reject_extreme_regime: true)
   extreme_iv_ceiling: 150.0
+  # Position sizing risk budget multiplier when volatility regime is EXTREME
+  extreme_iv_sizing_haircut: 0.40
   # Elevated ATM Implied Volatility (%) threshold where sizing haircut applies instead of hard veto
   elevated_iv_threshold: 100.0
   # Position sizing risk budget multiplier when IV is in [elevated_iv_threshold, extreme_iv_ceiling]
   elevated_iv_sizing_haircut: 0.60
-  # Maximum allowed ratio of Implied Volatility to 20-day Historical Volatility before extreme veto
+  # Downgrade short STOP_INSIDE_NOISE_ZONE from hard veto to 0.70x sizing haircut symmetrically with longs
+  short_noise_as_sizing_haircut: true
+  # Maximum allowed ratio of Implied Volatility to 20-day Historical Volatility before extreme regime classification
   max_iv_hv_ratio: 4.0
 
 # =============================================================================

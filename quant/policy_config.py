@@ -188,8 +188,10 @@ class VolatilityConfig:
     realized_vol_fallback_window: int = 20
     reject_extreme_regime: bool = True
     extreme_iv_ceiling: float = 150.0
+    extreme_iv_sizing_haircut: float = 0.40
     elevated_iv_threshold: float = 100.0
     elevated_iv_sizing_haircut: float = 0.60
+    short_noise_as_sizing_haircut: bool = False
     max_iv_hv_ratio: float = 4.0
 
     def validate(self) -> None:
@@ -201,6 +203,8 @@ class VolatilityConfig:
             raise ValueError("elevated_iv_threshold must be positive")
         if self.extreme_iv_ceiling < self.elevated_iv_threshold:
             raise ValueError("extreme_iv_ceiling must be >= elevated_iv_threshold")
+        if not (0.0 < self.extreme_iv_sizing_haircut <= 1.0):
+            raise ValueError("extreme_iv_sizing_haircut must be in (0.0, 1.0]")
         if not (0.0 < self.elevated_iv_sizing_haircut <= 1.0):
             raise ValueError("elevated_iv_sizing_haircut must be in (0.0, 1.0]")
         if self.max_iv_hv_ratio <= 0.0:

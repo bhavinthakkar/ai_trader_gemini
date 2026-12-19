@@ -576,10 +576,17 @@ def normalize_master_trader_json(
         _append_risk(f"Upcoming scheduled company event: '{next_event_type}' in {days_to_next_event} day(s).")
 
     if vol_regime_info.get("is_extreme"):
-        _append_risk(
-            f"Extreme volatility regime detected ({'; '.join(vol_regime_info.get('reasons', []))}); "
-            f"market pricing severe tail risk."
-        )
+        if getattr(active_policy.volatility, "reject_extreme_regime", True):
+            _append_risk(
+                f"Extreme volatility regime detected ({'; '.join(vol_regime_info.get('reasons', []))}); "
+                f"market pricing severe tail risk."
+            )
+        else:
+            ext_pct = getattr(active_policy.volatility, "extreme_iv_sizing_haircut", 0.40) * 100
+            _append_risk(
+                f"Extreme volatility regime ({'; '.join(vol_regime_info.get('reasons', []))}): "
+                f"position size reduced to {ext_pct:.0f}% via extreme volatility sizing haircut."
+            )
     elif iv_val is not None and float(iv_val) > active_policy.volatility.elevated_iv_threshold:
         _append_risk(
             f"Elevated implied volatility ({float(iv_val):.1f}% > {active_policy.volatility.elevated_iv_threshold:.0f}%): "
@@ -763,9 +770,9 @@ def normalize_master_trader_json(
     if decision == "SELL" and sell_type == "SHORT":
         if short_stop_inside_expected_move:
             _append_risk(
-                f"Option-implied expected move (${expected_move:.2f} / {expected_move_pct:.1f}%) "
-                f"exceeds short overhead stop distance (${short_stop_distance:.2f} / {short_stop_distance_pct:.1f}%); "
-                f"short overhead stop is placed inside expected market volatility noise."
+                f"Elevated volatility noise: option-implied expected move (${expected_move:.2f} / {expected_move_pct:.1f}%) "
+                f"exceeds short overhead stop distance (${short_stop_distance:.2f} / {short_stop_distance_pct:.1f}%). "
+                f"Position size scaled down by 30% to account for normal volatility noise."
             )
         elif short_em_stop_ratio is not None and short_em_stop_ratio >= 0.8:
             _append_risk(
@@ -812,7 +819,12 @@ def normalize_master_trader_json(
     # Market snapshot metrics for database and outcome tracking
     entry_price = m_data.get("current_price")
     stop_loss_price = m_data.get("suggested_stop_loss")
-    target_price = m_data.get("target_price") or m_data.get("suggested_target_price")
+    raw_tgt = _to_float(m_data.get("target_price") or m_data.get("suggested_target_price"), None)
+    struct_tgt = _to_float(rr_info.get("structural_target"), None)
+    if raw_tgt is None or raw_tgt <= 0.0 or (price_v > 0.0 and raw_tgt <= price_v):
+        target_price = struct_tgt if (struct_tgt is not None and struct_tgt > price_v) else m_data.get("suggested_target_price")
+    else:
+        target_price = raw_tgt
     rsi14 = m_data.get("rsi14")
     rvol_20d = m_data.get("rvol_20d")
 
@@ -841,11 +853,12 @@ def normalize_master_trader_json(
     cand_short_stop = structural_short_stop if (structural_short_stop is not None and structural_short_stop > price_v) else (_to_float(m_data.get("suggested_short_stop_loss"), None) or stop_v)
     cand_short_target = structural_short_target if (structural_short_target is not None and structural_short_target < price_v) else (_to_float(m_data.get("suggested_short_target_price"), None) or target_v)
 
-    # 5d drawdown
+    # 5d drawdown (only strictly negative 5d return counts as a drawdown; positive rallies yield 0.0)
     dd_5d = _to_float(m_data.get("drawdown_5d_pct"), None)
     if dd_5d is None and m_data.get("change_5d_pct") is not None:
         try:
-            dd_5d = abs(float(str(m_data.get("change_5d_pct")).replace("%", "")))
+            c5_val = float(str(m_data.get("change_5d_pct")).replace("%", ""))
+            dd_5d = abs(c5_val) if c5_val < 0.0 else 0.0
         except (ValueError, TypeError):
             dd_5d = None
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -1041,6 +1042,11 @@ def update_signal_outcomes(db_path=DB_PATH, min_bars: int = None, force: bool = 
                 ticker = yf.Ticker(symbol)
                 hist = ticker.history(start=start_date, interval="1d")
 
+                if not hist.empty:
+                    avail_cols = [c for c in ("Close", "High", "Low") if c in hist.columns]
+                    if avail_cols:
+                        hist = hist.dropna(subset=avail_cols)
+
                 if hist.empty or len(hist) < 2:
                     continue
 
@@ -1049,29 +1055,39 @@ def update_signal_outcomes(db_path=DB_PATH, min_bars: int = None, force: bool = 
                 if eval_bars.empty:
                     continue
 
-                # For testing signals: wait until full horizon bars have completed (or 28+ days elapsed),
-                # unless force=True or explicit min_bars condition met, ensuring accuracy is evaluated at end of next month
+                # Wait until full horizon bars have completed (or 34+ calendar days for holiday-shortened windows),
+                # unless force=True or explicit min_bars condition met
                 req_bars = min_bars if min_bars is not None else horizon_days
-                if not force and len(eval_bars) < req_bars and elapsed_days < 28.0:
+                if not force and len(eval_bars) < req_bars and elapsed_days < 34.0:
                     continue
 
                 exit_price = round(float(eval_bars["Close"].iloc[-1]), 2)
-                realized_return_pct = round(((exit_price - entry_price) / entry_price) * 100, 2)
-
                 max_high = float(eval_bars["High"].max())
                 min_low = float(eval_bars["Low"].min())
 
+                if not (math.isfinite(exit_price) and math.isfinite(max_high) and math.isfinite(min_low) and exit_price > 0):
+                    continue
+
+                realized_return_pct = round(((exit_price - entry_price) / entry_price) * 100, 2)
                 max_runup_pct = round(((max_high - entry_price) / entry_price) * 100, 2)
                 max_drawdown_pct = round(((min_low - entry_price) / entry_price) * 100, 2)
 
-                hit_target = bool(target_price and max_high >= float(target_price))
-                hit_stop = bool(stop_loss and min_low <= float(stop_loss))
+                if not all(math.isfinite(v) for v in (realized_return_pct, max_runup_pct, max_drawdown_pct)):
+                    continue
 
+                t_px = float(target_price) if target_price is not None else None
+                s_px = float(stop_loss) if stop_loss is not None else None
                 if decision == "BUY":
+                    hit_target = bool(t_px and t_px > entry_price and max_high >= t_px)
+                    hit_stop = bool(s_px and s_px < entry_price and min_low <= s_px)
                     is_profitable = realized_return_pct > 0
                 elif decision == "SELL":
+                    hit_target = bool(t_px and t_px < entry_price and min_low <= t_px)
+                    hit_stop = bool(s_px and s_px > entry_price and max_high >= s_px)
                     is_profitable = realized_return_pct < 0
                 else:
+                    hit_target = False
+                    hit_stop = False
                     is_profitable = abs(realized_return_pct) <= 3.0  # HOLD is accurate if price remained stable
 
                 cursor.execute("""
@@ -1139,39 +1155,95 @@ def get_latest_portfolio_reviews(limit: int = 20, db_path=DB_PATH) -> list:
 
 def get_outcome_performance_stats(db_path=DB_PATH) -> dict:
     """
-    Computes win rate, average return, and outcome statistics across all evaluated signals.
+    Computes win rate, average return, and outcome statistics across evaluated signals.
+    Excludes incomplete NULL-return outcome rows from win-rate/return aggregation while
+    reporting clean executed-trade vs deduplicated breakdowns alongside legacy headline keys.
     """
     init_db(db_path)
     with get_connection(db_path) as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT o.*, s.symbol, s.decision, s.confidence, s.quant_score
+            SELECT o.*, s.symbol, s.decision, s.model_decision, s.confidence, s.quant_score, s.timestamp
             FROM signal_outcomes o
             JOIN signals s ON o.signal_id = s.id;
         """)
-        rows = [dict(r) for r in cursor.fetchall()]
+        all_rows = [dict(r) for r in cursor.fetchall()]
 
-        if not rows:
+        valid_rows = [
+            r for r in all_rows
+            if r.get("realized_return_pct") is not None and math.isfinite(float(r["realized_return_pct"]))
+        ]
+        excluded_nulls = len(all_rows) - len(valid_rows)
+
+        if not valid_rows:
             return {
                 "total_evaluated": 0,
                 "win_rate_pct": 0.0,
                 "avg_return_pct": 0.0,
                 "profitable_trades": 0,
-                "losing_trades": 0
+                "losing_trades": 0,
+                "excluded_null_outcomes": excluded_nulls,
+                "executed_trades": {"count": 0, "win_rate_pct": 0.0, "avg_return_pct": 0.0},
+                "dedup_executed_trades": {"count": 0, "win_rate_pct": 0.0, "avg_return_pct": 0.0},
             }
 
-        total = len(rows)
-        profitable = sum(1 for r in rows if r["is_profitable"])
+        def _summarize(subset):
+            if not subset:
+                return {"count": 0, "win_rate_pct": 0.0, "avg_return_pct": 0.0}
+            wins = sum(1 for r in subset if r["is_profitable"])
+            rets = [float(r["realized_return_pct"]) for r in subset]
+            return {
+                "count": len(subset),
+                "win_rate_pct": round((wins / len(subset)) * 100, 1),
+                "avg_return_pct": round(sum(rets) / len(rets), 2),
+            }
+
+        total = len(valid_rows)
+        profitable = sum(1 for r in valid_rows if r["is_profitable"])
         win_rate = round((profitable / total) * 100, 1)
-        returns = [r["realized_return_pct"] for r in rows if r["realized_return_pct"] is not None]
-        avg_ret = round(sum(returns) / len(returns), 2) if returns else 0.0
+        returns = [float(r["realized_return_pct"]) for r in valid_rows]
+        avg_ret = round(sum(returns) / len(returns), 2)
+
+        exec_rows = [r for r in valid_rows if str(r.get("decision") or "").upper() in ("BUY", "DEEP BUY", "SELL")]
+        exec_buy = [r for r in exec_rows if "BUY" in str(r.get("decision") or "").upper()]
+        exec_sell = [r for r in exec_rows if str(r.get("decision") or "").upper() == "SELL"]
+
+        # Deduplicate repeated intraday/weekly scanner hits on the same (symbol, ISO-week, decision)
+        dedup_buckets: Dict[Tuple[str, str, str], List[dict]] = {}
+        for r in exec_rows:
+            ts = str(r.get("timestamp") or "")[:10]
+            try:
+                iso_wk = datetime.strptime(ts, "%Y-%m-%d").strftime("%Y-%W")
+            except ValueError:
+                iso_wk = ts
+            key = (str(r.get("symbol") or "").upper(), iso_wk, str(r.get("decision") or "").upper())
+            dedup_buckets.setdefault(key, []).append(r)
+
+        dedup_summary = {"count": 0, "win_rate_pct": 0.0, "avg_return_pct": 0.0}
+        if dedup_buckets:
+            cell_wrs = [sum(1 for x in grp if x["is_profitable"]) / len(grp) for grp in dedup_buckets.values()]
+            cell_rets = [sum(float(x["realized_return_pct"]) for x in grp) / len(grp) for grp in dedup_buckets.values()]
+            dedup_summary = {
+                "count": len(dedup_buckets),
+                "win_rate_pct": round((sum(cell_wrs) / len(cell_wrs)) * 100, 1),
+                "avg_return_pct": round(sum(cell_rets) / len(cell_rets), 2),
+            }
+
+        exec_stats = _summarize(exec_rows)
+        exec_stats["buy_count"] = len(exec_buy)
+        exec_stats["buy_win_rate_pct"] = _summarize(exec_buy)["win_rate_pct"]
+        exec_stats["sell_count"] = len(exec_sell)
+        exec_stats["sell_win_rate_pct"] = _summarize(exec_sell)["win_rate_pct"]
 
         return {
             "total_evaluated": total,
             "win_rate_pct": win_rate,
             "avg_return_pct": avg_ret,
             "profitable_trades": profitable,
-            "losing_trades": total - profitable
+            "losing_trades": total - profitable,
+            "excluded_null_outcomes": excluded_nulls,
+            "executed_trades": exec_stats,
+            "dedup_executed_trades": dedup_summary,
         }
 
 

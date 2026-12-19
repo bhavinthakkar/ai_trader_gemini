@@ -1084,25 +1084,29 @@ class StructuredDecisionEngine:
 
             # Check extreme volatility regime against policy crisis ceiling
             extreme_iv_ceiling = float(getattr(self.policy.volatility, "extreme_iv_ceiling", 150.0))
-            if (
-                (iv_pct is not None and iv_pct > extreme_iv_ceiling)
-                or is_extreme_volatility
-            ) and getattr(self.policy.volatility, "reject_extreme_regime", True):
-                failed_gates.append(StandardGateName.EVENT_RISK)
-                reason_codes.append(StandardReasonCode.VOLATILITY_REGIME)
-                return StructuredDecision(
-                    run_id=run_id_val,
-                    ticker=ticker_val,
-                    decision="HOLD",
-                    composite_score=composite_score,
-                    model_status=eff_model_status,
-                    passed_gates=passed_gates,
-                    failed_gates=failed_gates,
-                    data_quality_status=data_quality_status,
-                    position_action=PositionAction.NO_ACTION.value,
-                    reason_codes=reason_codes,
-                    metrics={"is_extreme_volatility": True, "iv_pct": iv_pct},
-                )
+            is_extreme_triggered = (iv_pct is not None and iv_pct > extreme_iv_ceiling) or is_extreme_volatility
+            if is_extreme_triggered:
+                if getattr(self.policy.volatility, "reject_extreme_regime", True):
+                    failed_gates.append(StandardGateName.EVENT_RISK)
+                    reason_codes.append(StandardReasonCode.VOLATILITY_REGIME)
+                    return StructuredDecision(
+                        run_id=run_id_val,
+                        ticker=ticker_val,
+                        decision="HOLD",
+                        composite_score=composite_score,
+                        model_status=eff_model_status,
+                        passed_gates=passed_gates,
+                        failed_gates=failed_gates,
+                        data_quality_status=data_quality_status,
+                        position_action=PositionAction.NO_ACTION.value,
+                        reason_codes=reason_codes,
+                        metrics={"is_extreme_volatility": True, "iv_pct": iv_pct},
+                    )
+                extreme_haircut = float(getattr(self.policy.volatility, "extreme_iv_sizing_haircut", 0.40))
+                metrics["is_extreme_volatility"] = True
+                metrics["extreme_iv_sizing_haircut"] = extreme_haircut
+                if iv_pct is not None:
+                    metrics["iv_pct"] = iv_pct
 
             atr_calc = atr_val or (0.02 * (price_val or 100.0))
             stop_calc = stop_loss if stop_loss is not None else (
@@ -1125,8 +1129,12 @@ class StructuredDecisionEngine:
             )
 
             if not g3.passed:
-                if "NOISE" in (g3.reason_code or "") and dir_eval == TradeDirection.LONG:
-                    # Downgraded from hard veto to position sizing risk dampener for long entries
+                short_noise_haircut_ok = (
+                    dir_eval == TradeDirection.SHORT
+                    and getattr(self.policy.volatility, "short_noise_as_sizing_haircut", False)
+                )
+                if "NOISE" in (g3.reason_code or "") and (dir_eval == TradeDirection.LONG or short_noise_haircut_ok):
+                    # Downgraded from hard veto to position sizing risk dampener
                     metrics["stop_inside_volatility_noise"] = True
                     metrics["noise_sizing_haircut"] = 0.70
                     passed_gates.append(StandardGateName.EVENT_RISK)

@@ -373,8 +373,9 @@ class TestStagedEntriesGovernance:
         assert eval_res.rejection_reason == TrancheRejectionReason.EVENT_RISK_BLACKOUT.value
 
     def test_extreme_volatility_blocks_addition(self):
-        """Extreme volatility regime (IV > 150% policy ceiling) blocks subsequent staged additions."""
+        """Extreme volatility regime (IV > 150% policy ceiling) blocks staged additions when reject_extreme_regime=True."""
         policy = load_policy_config()
+        policy.volatility.reject_extreme_regime = True
         plan = build_staged_entry_plan(
             entry_price=100.0,
             stop_loss=96.0,

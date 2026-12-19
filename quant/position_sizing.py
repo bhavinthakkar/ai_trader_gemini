@@ -716,9 +716,15 @@ def calculate_risk_based_position_size(
         r = r * 0.70
         base_metrics["stop_noise_dampener_applied"] = 0.70
 
-    # Elevated IV Sizing Haircut: allow mid-high IV entries with reduced position risk budget
-    elevated_iv_threshold = getattr(effective_policy.volatility, "elevated_iv_threshold", 100.0)
-    if iv_pct is not None and float(iv_pct) > float(elevated_iv_threshold):
+    # Extreme or Elevated IV Sizing Haircut: scale position risk budget down in heightened volatility regimes
+    extreme_iv_ceiling = float(getattr(effective_policy.volatility, "extreme_iv_ceiling", 150.0))
+    elevated_iv_threshold = float(getattr(effective_policy.volatility, "elevated_iv_threshold", 100.0))
+    if iv_pct is not None and float(iv_pct) > extreme_iv_ceiling and not getattr(effective_policy.volatility, "reject_extreme_regime", True):
+        extreme_haircut = float(getattr(effective_policy.volatility, "extreme_iv_sizing_haircut", 0.40))
+        r = r * extreme_haircut
+        base_metrics["extreme_iv_mode"] = True
+        base_metrics["extreme_iv_sizing_haircut"] = extreme_haircut
+    elif iv_pct is not None and float(iv_pct) > elevated_iv_threshold:
         iv_haircut = float(getattr(effective_policy.volatility, "elevated_iv_sizing_haircut", 0.60))
         r = r * iv_haircut
         base_metrics["elevated_iv_mode"] = True

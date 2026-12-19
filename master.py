@@ -401,6 +401,7 @@ def run_master(
     dry_run: bool = False,
     stop_on_error: bool = False,
     skip_existing: bool = False,
+    cooldown_hours: float = 0.0,
     output_json: Optional[str] = None,
     skip_dashboard: bool = False,
     dashboard_json: Optional[str] = None,
@@ -502,13 +503,22 @@ def run_master(
             if not symbol:
                 continue
 
-            if skip_existing:
+            if skip_existing or (cooldown_hours and cooldown_hours > 0):
                 existing_sig = get_latest_signal(symbol)
-                today_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-                if existing_sig and str(existing_sig.get("timestamp", "")).startswith(today_str):
+                now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                today_str = now_utc.strftime("%Y-%m-%d")
+                ts_str = str((existing_sig or {}).get("timestamp", ""))
+                within_cooldown = False
+                if existing_sig and cooldown_hours and cooldown_hours > 0 and ts_str:
+                    try:
+                        sig_dt = datetime.datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S")
+                        within_cooldown = (now_utc - sig_dt).total_seconds() < (float(cooldown_hours) * 3600.0)
+                    except ValueError:
+                        within_cooldown = ts_str.startswith(today_str)
+                if existing_sig and ((skip_existing and ts_str.startswith(today_str)) or within_cooldown):
                     dec = existing_sig.get("decision", "RECORDED")
                     conf = existing_sig.get("confidence", "N/A")
-                    print(f"⏩ [{idx}/{total_tickers}] Skipping '{symbol}': already analyzed today ({existing_sig.get('timestamp')}) -> Decision: {dec} (Conf: {conf})")
+                    print(f"⏩ [{idx}/{total_tickers}] Skipping '{symbol}': recently analyzed ({ts_str}) -> Decision: {dec} (Conf: {conf})")
                     results.append({
                         "symbol": symbol,
                         "stock_info": stock_item,
@@ -708,6 +718,12 @@ Examples:
         help="Skip analyzing any ticker that has already been analyzed today in trader.db"
     )
     parser.add_argument(
+        "--cooldown-hours",
+        type=float,
+        default=0.0,
+        help="Skip analyzing any ticker analyzed within the last N hours in trader.db (default: 0, disabled)"
+    )
+    parser.add_argument(
         "--json",
         type=str,
         default=None,
@@ -869,6 +885,7 @@ Examples:
         dry_run=args.dry_run,
         stop_on_error=args.stop_on_error,
         skip_existing=args.skip_existing,
+        cooldown_hours=args.cooldown_hours,
         output_json=args.json,
         skip_dashboard=args.skip_dashboard,
         dashboard_json=args.dashboard_json,

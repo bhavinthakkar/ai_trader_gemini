@@ -81,11 +81,12 @@ class MarketAgent:
                 except Exception:
                     hv_20d = None
 
-            # Quantitative stop-loss and swing target price levels (long and short setups)
-            suggested_stop_loss = round(float(price - (1.5 * atr_val)), 2) if atr_val else round(float(price * 0.95), 2)
-            suggested_target_price = round(float(price + (2.5 * atr_val)), 2) if atr_val else round(float(price * 1.08), 2)
-            suggested_short_stop_loss = round(float(price + (1.5 * atr_val)), 2) if atr_val else round(float(price * 1.05), 2)
-            suggested_short_target_price = round(float(price - (2.5 * atr_val)), 2) if atr_val else round(float(price * 0.92), 2)
+            # Quantitative stop-loss and swing target price levels (2.5x ATR stops + 4.5x ATR = 1.8R scaled targets
+            # to survive choppy intraday swings without premature noise shakeouts)
+            suggested_stop_loss = round(float(price - (2.5 * atr_val)), 2) if atr_val else round(float(price * 0.92), 2)
+            suggested_target_price = round(float(price + (4.5 * atr_val)), 2) if atr_val else round(float(price * 1.14), 2)
+            suggested_short_stop_loss = round(float(price + (2.5 * atr_val)), 2) if atr_val else round(float(price * 1.08), 2)
+            suggested_short_target_price = round(float(price - (4.5 * atr_val)), 2) if atr_val else round(float(price * 0.86), 2)
 
             # Forward fundamentals & analyst consensus
             try:
@@ -241,7 +242,7 @@ class MarketAgent:
                 "earnings_growth_yoy": f"{earnings_growth * 100:.1f}%" if earnings_growth else "N/A",
                 "revenue_growth_yoy": f"{rev_growth * 100:.1f}%" if rev_growth else "N/A",
                 "wall_street_consensus": recommendation_key.upper() if recommendation_key else "N/A",
-                "target_price": round(float(target_mean_price), 2) if target_mean_price else suggested_target_price,
+                "target_price": suggested_target_price,
                 "analyst_target_price": round(float(target_mean_price), 2) if target_mean_price else None
             }
         except Exception as e:

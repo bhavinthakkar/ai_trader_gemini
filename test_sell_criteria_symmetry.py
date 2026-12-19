@@ -142,10 +142,9 @@ class TestSellCriteriaSymmetry(unittest.TestCase):
         self.assertTrue(any("ex-dividend date in 1 day(s)" in r for r in out["key_risks"]))
 
     def test_short_vetoed_when_expected_move_exceeds_overhead_stop(self):
-        """A short is vetoed if option expected move exceeds the distance to overhead stop."""
+        """Short noise stop applies symmetric 30% sizing haircut by default and vetoes when strict mode is enabled."""
+        from quant.policy_config import load_policy_config
         m_data = dict(self.base_m_data)
-        # Overhead stop is at 103.0 (stop distance = $3.00 / 3%)
-        # Expected move is $4.50 (4.5%), which is greater than $3.00 stop distance
         gloomberb = {
             "options": {
                 "implied_volatility_pct": 55.0,
@@ -154,12 +153,21 @@ class TestSellCriteriaSymmetry(unittest.TestCase):
                 "days_to_expiration": 10,
             }
         }
+        # Default production policy: symmetric sizing haircut with LONG
         out = normalize_master_trader_json(
             self.base_sell_data, self.symbol, m_data, {}, gloomberb
         )
-        self.assertEqual(out["decision"], "HOLD")
-        self.assertEqual(out["no_trade_reason"], "EXPECTED_MOVE_EXCEEDS_STOP")
-        self.assertTrue(any("expected move ($4.50" in r and "exceeds short overhead stop distance ($3.00" in r for r in out["key_risks"]))
+        self.assertEqual(out["decision"], "SELL")
+        self.assertTrue(any("Position size scaled down by 30%" in r for r in out["key_risks"]))
+
+        # Strict mode: vetoes when short_noise_as_sizing_haircut=False
+        strict_policy = load_policy_config()
+        strict_policy.volatility.short_noise_as_sizing_haircut = False
+        out_strict = normalize_master_trader_json(
+            self.base_sell_data, self.symbol, m_data, {}, gloomberb, policy=strict_policy
+        )
+        self.assertEqual(out_strict["decision"], "HOLD")
+        self.assertEqual(out_strict["no_trade_reason"], "EXPECTED_MOVE_EXCEEDS_STOP")
 
     def test_short_vetoed_on_low_liquidity(self):
         """A short is vetoed if turnover is too low (RVOL < 0.5 or dollar volume < $1M)."""
@@ -175,7 +183,8 @@ class TestSellCriteriaSymmetry(unittest.TestCase):
         self.assertTrue(any("insufficient liquidity" in r for r in out["key_risks"]))
 
     def test_short_vetoed_under_extreme_volatility(self):
-        """A short is vetoed under extreme market volatility regime (IV > 150% crisis ceiling)."""
+        """A short is vetoed under extreme volatility when reject_extreme_regime=True, else applies sizing haircut."""
+        from quant.policy_config import load_policy_config
         m_data = dict(self.base_m_data)
         gloomberb = {
             "options": {
@@ -183,12 +192,20 @@ class TestSellCriteriaSymmetry(unittest.TestCase):
             }
         }
 
+        strict_policy = load_policy_config()
+        strict_policy.volatility.reject_extreme_regime = True
         out = normalize_master_trader_json(
-            self.base_sell_data, self.symbol, m_data, {}, gloomberb
+            self.base_sell_data, self.symbol, m_data, {}, gloomberb, policy=strict_policy
         )
         self.assertEqual(out["decision"], "HOLD")
         self.assertEqual(out["no_trade_reason"], "VOLATILITY_REGIME")
-        self.assertTrue(any("extreme volatility" in r for r in out["key_risks"]))
+        self.assertTrue(any("extreme volatility sizing" in r.lower() or "extreme volatility regime" in r.lower() for r in out["key_risks"]))
+
+        out_haircut = normalize_master_trader_json(
+            self.base_sell_data, self.symbol, m_data, {}, gloomberb
+        )
+        self.assertEqual(out_haircut["decision"], "SELL")
+        self.assertTrue(any("extreme volatility sizing haircut" in r for r in out_haircut["key_risks"]))
 
     # --------------------------------------------------------------------------
     # LONG HOLDING EXIT (LONG_EXIT) TESTS

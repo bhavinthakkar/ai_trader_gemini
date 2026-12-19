@@ -24,7 +24,7 @@ Environment=TORCH_NUM_THREADS=2
 Environment=FASTEMBED_THREADS=2
 Environment=TOKENIZERS_PARALLELISM=false
 ExecStartPre=/bin/mkdir -p {{PROJECT_DIR}}/data
-ExecStart=/usr/bin/env flock -E 0 -n {{PROJECT_DIR}}/data/.pipeline.lock {{PROJECT_DIR}}/venv/bin/python master.py flint --limit 5 --delay 5.0
+ExecStart=/usr/bin/env flock -E 0 -n {{PROJECT_DIR}}/data/.pipeline.lock {{PROJECT_DIR}}/venv/bin/python master.py flint --limit 5 --delay 5.0 --cooldown-hours 24
 EnvironmentFile=-{{PROJECT_DIR}}/.env
 StandardOutput=journal
 StandardError=journal

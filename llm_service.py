@@ -7,8 +7,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-OPENROUTER_READ_TIMEOUT = int(os.getenv("OPENROUTER_READ_TIMEOUT", "300"))
+OPENROUTER_READ_TIMEOUT = int(os.getenv("OPENROUTER_READ_TIMEOUT", "90"))
 OPENROUTER_CONNECT_TIMEOUT = int(os.getenv("OPENROUTER_CONNECT_TIMEOUT", "30"))
+OPENROUTER_PER_MODEL_TIMEOUT = int(os.getenv("OPENROUTER_PER_MODEL_TIMEOUT", "180"))
+OPENROUTER_FIRST_TOKEN_TIMEOUT = int(os.getenv("OPENROUTER_FIRST_TOKEN_TIMEOUT", "90"))
 OPENROUTER_TOTAL_TIMEOUT = int(os.getenv("OPENROUTER_TOTAL_TIMEOUT", "600"))
 OPENROUTER_PROGRESS_INTERVAL = int(os.getenv("OPENROUTER_PROGRESS_INTERVAL", "15"))
 
@@ -27,12 +29,17 @@ def _collect_sse_content(response, label, deadline, progress_interval, total_bud
     started = time.monotonic()
     last_report = started
     token_count = 0
+    first_token_timeout = OPENROUTER_FIRST_TOKEN_TIMEOUT
 
     for raw_line in response.iter_lines():
         now = time.monotonic()
         if now > deadline:
             raise TimeBudgetExceeded(
-                f"{label} exceeded the {total_budget}s total budget"
+                f"{label} exceeded the {total_budget}s budget"
+            )
+        if token_count == 0 and first_token_timeout > 0 and (now - started) >= first_token_timeout:
+            raise TimeBudgetExceeded(
+                f"{label} stalled with 0 content tokens for {first_token_timeout}s"
             )
         if now - last_report >= progress_interval:
             last_report = now
@@ -340,9 +347,11 @@ def _query_openrouter(
                     stream=True
                 )
                 if response.status_code == 200:
+                    model_budget = min(OPENROUTER_PER_MODEL_TIMEOUT, max(1, int(chain_deadline - time.monotonic())))
+                    model_deadline = min(chain_deadline, time.monotonic() + OPENROUTER_PER_MODEL_TIMEOUT)
                     cleaned = clean_think_tags(_collect_sse_content(
-                        response, candidate_model, chain_deadline,
-                        OPENROUTER_PROGRESS_INTERVAL, OPENROUTER_TOTAL_TIMEOUT))
+                        response, candidate_model, model_deadline,
+                        OPENROUTER_PROGRESS_INTERVAL, model_budget))
                     try:
                         _ = extract_json(cleaned)
                         return cleaned

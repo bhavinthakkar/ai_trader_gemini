@@ -467,7 +467,8 @@ def simulate_setup_backtest(
             # --- SETUP 2: CATALYST_DIP_BUY ---
             if setup_mode in ("COMBINED", "CATALYST_DIP"):
                 if pd.notna(r5_val):
-                    drop_pct = abs(float(r5_val) * 100.0)
+                    r5_f = float(r5_val)
+                    drop_pct = abs(r5_f * 100.0) if r5_f < 0.0 else 0.0
                     # Oversold panic dip in high-quality instrument
                     if (
                         (cfg.dip_drop_min_pct <= drop_pct <= cfg.dip_drop_max_pct)

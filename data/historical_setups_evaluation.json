@@ -1,5 +1,5 @@
 {
-  "evaluated_at": "2026-11-29 13:54:42 UTC",
+  "evaluated_at": "2026-12-19 13:03:26 UTC",
   "start_date": "2022-01-01",
   "end_date": "2026-10-14",
   "total_trading_days": 1194,
@@ -56,102 +56,102 @@
   },
   "catalyst_dips": {
     "setup_type": "CATALYST_DIP_BUY",
-    "total_candidates_evaluated": 10497,
-    "total_trades_executed": 112,
-    "winning_trades": 45,
-    "losing_trades": 67,
-    "win_rate_pct": 40.18,
-    "gross_pnl": -527.72,
-    "net_pnl": -756.16,
+    "total_candidates_evaluated": 10725,
+    "total_trades_executed": 93,
+    "winning_trades": 39,
+    "losing_trades": 54,
+    "win_rate_pct": 41.94,
+    "gross_pnl": 2932.88,
+    "net_pnl": 2741.9,
     "initial_equity": 100000.0,
-    "final_equity": 99243.84,
-    "cagr_pct": -0.16,
-    "sharpe_ratio": -0.01,
-    "sortino_ratio": -0.01,
-    "profit_factor": 0.98,
-    "max_drawdown_pct": 10.38,
-    "stop_out_count": 57,
-    "stop_out_rate_pct": 50.89,
-    "profit_retained_after_trims_pct": 70.37,
-    "missed_rebounds_count": 14,
-    "missed_rebounds_rate_pct": 24.56,
-    "annualized_turnover_pct": 383.91,
-    "trade_pnl_sum": -756.19,
-    "pnl_reconciliation_error": -0.03,
+    "final_equity": 102741.9,
+    "cagr_pct": 0.57,
+    "sharpe_ratio": 0.15,
+    "sortino_ratio": 0.16,
+    "profit_factor": 1.08,
+    "max_drawdown_pct": 8.19,
+    "stop_out_count": 45,
+    "stop_out_rate_pct": 48.39,
+    "profit_retained_after_trims_pct": 70.93,
+    "missed_rebounds_count": 12,
+    "missed_rebounds_rate_pct": 26.67,
+    "annualized_turnover_pct": 344.62,
+    "trade_pnl_sum": 2741.89,
+    "pnl_reconciliation_error": -0.01,
     "period_breakdown": {
       "2022_bear_shock": {
-        "trades": 24,
-        "win_rate_pct": 16.7,
-        "net_pnl": -8201.7,
-        "profit_factor": 0.31
+        "trades": 21,
+        "win_rate_pct": 23.8,
+        "net_pnl": -5452.97,
+        "profit_factor": 0.46
       },
       "2023_recovery": {
-        "trades": 25,
-        "win_rate_pct": 64.0,
-        "net_pnl": 8770.49,
-        "profit_factor": 3.49
+        "trades": 21,
+        "win_rate_pct": 61.9,
+        "net_pnl": 6826.9,
+        "profit_factor": 2.66
       },
       "2024_bull_expansion": {
-        "trades": 24,
-        "win_rate_pct": 50.0,
-        "net_pnl": 2855.8,
-        "profit_factor": 1.27
+        "trades": 19,
+        "win_rate_pct": 52.6,
+        "net_pnl": 4808.27,
+        "profit_factor": 1.72
       },
       "2025_2026_holdout": {
-        "trades": 39,
-        "win_rate_pct": 33.3,
-        "net_pnl": -4180.78,
-        "profit_factor": 0.67
+        "trades": 32,
+        "win_rate_pct": 34.4,
+        "net_pnl": -3440.31,
+        "profit_factor": 0.71
       }
     }
   },
   "combined": {
     "setup_type": "COMBINED",
-    "total_candidates_evaluated": 7788,
-    "total_trades_executed": 315,
-    "winning_trades": 143,
-    "losing_trades": 172,
-    "win_rate_pct": 45.4,
-    "gross_pnl": 8844.19,
-    "net_pnl": 8211.53,
+    "total_candidates_evaluated": 7949,
+    "total_trades_executed": 304,
+    "winning_trades": 139,
+    "losing_trades": 165,
+    "win_rate_pct": 45.72,
+    "gross_pnl": 10778.05,
+    "net_pnl": 10167.01,
     "initial_equity": 100000.0,
-    "final_equity": 108211.53,
-    "cagr_pct": 1.67,
-    "sharpe_ratio": 0.25,
-    "sortino_ratio": 0.32,
-    "profit_factor": 1.09,
-    "max_drawdown_pct": 12.88,
-    "stop_out_count": 159,
-    "stop_out_rate_pct": 50.48,
-    "profit_retained_after_trims_pct": 66.85,
-    "missed_rebounds_count": 24,
-    "missed_rebounds_rate_pct": 15.09,
-    "annualized_turnover_pct": 1193.36,
-    "trade_pnl_sum": 8211.54,
-    "pnl_reconciliation_error": 0.01,
+    "final_equity": 110167.01,
+    "cagr_pct": 2.06,
+    "sharpe_ratio": 0.3,
+    "sortino_ratio": 0.37,
+    "profit_factor": 1.11,
+    "max_drawdown_pct": 11.89,
+    "stop_out_count": 153,
+    "stop_out_rate_pct": 50.33,
+    "profit_retained_after_trims_pct": 66.93,
+    "missed_rebounds_count": 23,
+    "missed_rebounds_rate_pct": 15.03,
+    "annualized_turnover_pct": 1189.73,
+    "trade_pnl_sum": 10166.96,
+    "pnl_reconciliation_error": -0.05,
     "period_breakdown": {
       "2022_bear_shock": {
-        "trades": 34,
-        "win_rate_pct": 14.7,
-        "net_pnl": -10899.47,
-        "profit_factor": 0.23
+        "trades": 31,
+        "win_rate_pct": 16.1,
+        "net_pnl": -9361.8,
+        "profit_factor": 0.26
       },
       "2023_recovery": {
-        "trades": 74,
-        "win_rate_pct": 58.1,
-        "net_pnl": 15821.75,
-        "profit_factor": 2.14
+        "trades": 73,
+        "win_rate_pct": 57.5,
+        "net_pnl": 15863.26,
+        "profit_factor": 2.1
       },
       "2024_bull_expansion": {
-        "trades": 92,
+        "trades": 90,
         "win_rate_pct": 52.2,
-        "net_pnl": 12538.75,
-        "profit_factor": 1.45
+        "net_pnl": 13070.96,
+        "profit_factor": 1.47
       },
       "2025_2026_holdout": {
-        "trades": 115,
+        "trades": 110,
         "win_rate_pct": 40.9,
-        "net_pnl": -9249.49,
+        "net_pnl": -9405.46,
         "profit_factor": 0.76
       }
     }
@@ -162,7 +162,7 @@
   "oos_gate_checks": {
     "min_trades_statistical_significance": {
       "required": 50,
-      "actual": 315,
+      "actual": 304,
       "passed": true
     },
     "pullback_positive_expectancy": {
@@ -172,12 +172,12 @@
     },
     "catalyst_dip_positive_expectancy": {
       "required": ">= 0.00% CAGR",
-      "actual": "-0.16%",
-      "passed": false
+      "actual": "+0.57%",
+      "passed": true
     },
     "max_historical_drawdown_within_bounds": {
       "required": "<= 20.00% across all modes",
-      "actual": "12.88%",
+      "actual": "12.30%",
       "passed": true
     },
     "profit_retained_after_trims": {
@@ -187,15 +187,15 @@
     },
     "controlled_stop_out_rate": {
       "required": "<= 50.0% across all modes",
-      "actual": "50.9%",
+      "actual": "50.3%",
       "passed": false
     },
     "holdout_positive_return": {
       "required": "> 0.0 net PnL for each setup and combined strategy",
       "actual": {
         "pullback": -7489.43,
-        "catalyst_dip": -4180.78,
-        "combined": -9249.49
+        "catalyst_dip": -3440.31,
+        "combined": -9405.46
       },
       "passed": false
     },
@@ -203,8 +203,8 @@
       "required": "trade PnL reconciles to final equity within $1 or $0.02/trade",
       "actual": {
         "pullback_error": -0.03,
-        "catalyst_dip_error": -0.03,
-        "combined_error": 0.01
+        "catalyst_dip_error": -0.01,
+        "combined_error": -0.05
       },
       "passed": true
     },
@@ -215,9 +215,8 @@
     }
   },
   "remediation_notes": [
-    "Historical Gate Failure in catalyst_dip_positive_expectancy: actual -0.16% vs req >= 0.00% CAGR",
-    "Historical Gate Failure in controlled_stop_out_rate: actual 50.9% vs req <= 50.0% across all modes",
-    "Historical Gate Failure in holdout_positive_return: actual {'pullback': -7489.43, 'catalyst_dip': -4180.78, 'combined': -9249.49} vs req > 0.0 net PnL for each setup and combined strategy",
+    "Historical Gate Failure in controlled_stop_out_rate: actual 50.3% vs req <= 50.0% across all modes",
+    "Historical Gate Failure in holdout_positive_return: actual {'pullback': -7489.43, 'catalyst_dip': -3440.31, 'combined': -9405.46} vs req > 0.0 net PnL for each setup and combined strategy",
     "Historical Gate Failure in production_rule_fidelity: actual technical proxy; no point-in-time catalyst or valuation inputs vs req point-in-time replay of production rules and data"
   ]
 }

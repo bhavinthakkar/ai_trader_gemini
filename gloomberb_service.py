@@ -4,6 +4,7 @@ import math
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from typing import Optional, Tuple
 import requests
 import yfinance as yf
 from dotenv import load_dotenv
@@ -808,6 +809,74 @@ class GloomberbService:
             return "ELEVATED"
         return "EXTREME"
 
+    @staticmethod
+    def _compute_atm_iv_pct(calls, underlying_price) -> Tuple[Optional[float], Optional[float]]:
+        """Computes outlier-resistant median ATM Implied Volatility (mean_iv_dec, iv_pct) from call contracts."""
+        import statistics
+        if calls is None:
+            return None, None
+        s_price = None
+        if underlying_price:
+            try:
+                s_price = float(underlying_price)
+            except (ValueError, TypeError):
+                s_price = None
+
+        # Normalize to list of dicts whether calls is a list or a pandas DataFrame
+        if hasattr(calls, "to_dict"):
+            if calls.empty:
+                return None, None
+            records = calls.to_dict("records")
+        else:
+            records = list(calls)
+        if not records:
+            return None, None
+
+        atm = records
+        if s_price and s_price > 0:
+            filtered = []
+            for c in records:
+                try:
+                    strike = float(c.get("strike"))
+                except (TypeError, ValueError):
+                    continue
+                if abs(strike - s_price) / s_price <= 0.075:
+                    filtered.append(c)
+            if filtered:
+                atm = filtered
+
+        liquid = []
+        for c in atm:
+            try:
+                if (float(c.get("bid") or 0) > 0
+                        or float(c.get("volume") or 0) > 0
+                        or float(c.get("openInterest") or 0) > 0):
+                    liquid.append(c)
+            except (TypeError, ValueError):
+                continue
+        if liquid:
+            atm = liquid
+
+        raw_ivs = []
+        for c in atm:
+            val = c.get("impliedVolatility")
+            if val is None:
+                continue
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                continue
+            if not math.isnan(f) and 0.01 <= f <= 5.0:
+                raw_ivs.append(f)
+
+        if not raw_ivs:
+            return None, None
+
+        bounded = [v for v in raw_ivs if v <= 2.50]
+        vals = bounded if bounded else raw_ivs
+        med_iv = float(statistics.median(vals))
+        return med_iv, round(med_iv * 100.0, 2)
+
     def fetch_options_chain(self, symbol: str) -> dict:
         """Sources Options Chains, Put/Call ratios, and Implied Volatility (IV) metrics natively via Gloomberb CLI."""
         import datetime
@@ -879,38 +948,9 @@ class GloomberbService:
                 options_data["put_call_ratio"] = 2.0
                 options_data["unusual_activity"] = "Dominant put flow with near-zero call volume"
 
-            # Compute ATM Implied Volatility (filter out deep OTM penny wing distortion)
-            s_price_iv = None
-            if underlying_price:
-                try:
-                    s_price_iv = float(underlying_price)
-                except (ValueError, TypeError):
-                    pass
-
-            atm_calls = calls
-            if s_price_iv and s_price_iv > 0:
-                filtered = [
-                    c for c in calls
-                    if c.get("strike") and abs(float(c.get("strike")) - s_price_iv) / s_price_iv <= 0.075
-                ]
-                if filtered:
-                    atm_calls = filtered
-
-            liquid_atm = [
-                c for c in atm_calls
-                if (float(c.get("bid") or 0) > 0 or float(c.get("volume") or 0) > 0 or float(c.get("openInterest") or 0) > 0)
-            ]
-            if liquid_atm:
-                atm_calls = liquid_atm
-
-            iv_values = [
-                float(c.get("impliedVolatility")) for c in atm_calls
-                if c.get("impliedVolatility") is not None and 0.01 <= float(c.get("impliedVolatility")) <= 5.0
-            ]
-            mean_iv = None
-            if iv_values:
-                mean_iv = sum(iv_values) / len(iv_values)
-                iv_pct = round(mean_iv * 100.0, 2)
+            # Compute ATM Implied Volatility using outlier-resistant median over liquid ATM strikes
+            mean_iv, iv_pct = self._compute_atm_iv_pct(calls, underlying_price)
+            if iv_pct is not None:
                 options_data["implied_volatility"] = f"{iv_pct:.1f}%"
                 options_data["implied_volatility_pct"] = iv_pct
                 options_data["volatility_regime"] = self._classify_iv_regime(iv_pct)
@@ -990,30 +1030,11 @@ class GloomberbService:
                     except Exception:
                         pass
 
-                mean_iv = None
-                if 'impliedVolatility' in calls and not calls['impliedVolatility'].empty:
-                    df_calls = calls
-                    if stock_price and stock_price > 0 and 'strike' in calls.columns:
-                        atm_df = calls[(calls['strike'] - stock_price).abs() / stock_price <= 0.075]
-                        if not atm_df.empty:
-                            df_calls = atm_df
-                    # Prefer active contracts with live bids/volume/OI to avoid stale penny wing IV spikes
-                    liq_mask = None
-                    for col in ("bid", "volume", "openInterest"):
-                        if col in df_calls.columns:
-                            col_cond = df_calls[col].fillna(0) > 0
-                            liq_mask = col_cond if liq_mask is None else (liq_mask | col_cond)
-                    if liq_mask is not None and liq_mask.any():
-                        df_calls = df_calls[liq_mask]
-
-                    valid_iv = df_calls['impliedVolatility'].dropna()
-                    valid_iv = valid_iv[(valid_iv >= 0.01) & (valid_iv <= 5.0)]
-                    if not valid_iv.empty:
-                        mean_iv = float(valid_iv.mean())
-                        iv_pct = round(mean_iv * 100.0, 2)
-                        options_data["implied_volatility"] = f"{iv_pct:.1f}%"
-                        options_data["implied_volatility_pct"] = iv_pct
-                        options_data["volatility_regime"] = self._classify_iv_regime(iv_pct)
+                mean_iv, iv_pct = self._compute_atm_iv_pct(calls, stock_price)
+                if iv_pct is not None:
+                    options_data["implied_volatility"] = f"{iv_pct:.1f}%"
+                    options_data["implied_volatility_pct"] = iv_pct
+                    options_data["volatility_regime"] = self._classify_iv_regime(iv_pct)
 
                 if stock_price and stock_price > 0 and not calls.empty and not puts.empty:
                     try:

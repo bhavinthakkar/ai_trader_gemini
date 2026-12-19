@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from quant.policy_config import PullbackConfig, TradingPolicy, get_default_policy
+from quant.volatility import compute_vol_factor
 
 
 def _clean_float(val: Any, default: Optional[float] = None) -> Optional[float]:
@@ -137,8 +138,15 @@ def evaluate_pullback_setup(
             earnings_days = None
 
     vf = vol_factor if vol_factor is not None else _clean_float(
-        tech.get("hv_20d") or tech.get("vol_factor")
+        tech.get("vol_factor") or scores.get("vol_factor")
     )
+    if vf is None:
+        raw_hv = _clean_float(tech.get("hv_20d"))
+        # Only treat hv_20d as a normalized vol_factor ratio when <= 10.0; larger values are annualized %
+        if raw_hv is not None and raw_hv <= 10.0:
+            vf = raw_hv
+        elif atr_val is not None and price is not None and price > 0:
+            vf = compute_vol_factor(atr_val, price)
 
     # Derive pullback drop percentage
     drop_val = None

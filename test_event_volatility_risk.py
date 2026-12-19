@@ -80,13 +80,14 @@ def make_data(**overrides):
 GOOD_CATALYST = [news("Nvidia slips on export quota headlines", summary="NVDA guidance")]
 
 
-def run(data=None, m_data=None, gloomberb_payload=None, symbol="NVDA"):
+def run(data=None, m_data=None, gloomberb_payload=None, symbol="NVDA", policy=None):
     return normalize_master_trader_json(
         data if data is not None else make_data(),
         symbol,
         m_data if m_data is not None else make_m_data(),
         {},
         gloomberb_payload if gloomberb_payload is not None else {"news": GOOD_CATALYST},
+        policy=policy,
     )
 
 
@@ -217,17 +218,28 @@ class MainBuyGateEnforcementTests(unittest.TestCase):
         self.assertTrue(any("EX_DIVIDEND" in r for r in out["key_risks"]))
 
     def test_buy_gated_when_extreme_iv_volatility_regime(self):
-        # Extreme IV = 160% (> 150% crisis ceiling)
+        # Extreme IV = 160% (> 150% crisis ceiling): vetoes when reject_extreme_regime=True,
+        # and applies extreme sizing haircut under default production policy.
+        from quant.policy_config import load_policy_config
         gloomberb = {
             "options": {
                 "implied_volatility": "160.0%",
                 "implied_volatility_pct": 160.0,
             }
         }
-        out = run(gloomberb_payload=gloomberb)
+        strict_policy = load_policy_config()
+        strict_policy.volatility.reject_extreme_regime = True
+        out = run(gloomberb_payload=gloomberb, policy=strict_policy)
         self.assertEqual(out["decision"], "HOLD")
         self.assertEqual(out["no_trade_reason"], "VOLATILITY_REGIME")
         self.assertTrue(any("Extreme volatility" in r for r in out["key_risks"]))
+
+        out_haircut = run(
+            m_data=make_m_data(current_price=100.0, suggested_stop_loss=85.0, suggested_target_price=125.0),
+            gloomberb_payload=gloomberb,
+        )
+        self.assertEqual(out_haircut["decision"], "BUY")
+        self.assertTrue(any("extreme volatility sizing haircut" in r for r in out_haircut["key_risks"]))
 
     def test_buy_passes_with_haircut_in_elevated_iv_band(self):
         # Elevated IV = 120% (in 100%-150% band): clears gate with sizing haircut note
